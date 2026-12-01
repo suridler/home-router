@@ -78,7 +78,7 @@ POST/DELETE автоматически. Сбой этого чтения не п
 ## Ссылки
 
 - [Архитектура](../docs/ARCHITECTURE.md).
-- [План переработки всей панели](../docs/ROADMAP.md).
+- [План развития](../docs/ROADMAP.md).
 - [API helper](../xray-core-helper/docs/API.md).
 - [Bruno collection](bruno/xrayui-web/README.md).
 - [Проверки](../docs/TESTING.md) и [разработка](../CONTRIBUTING.md).

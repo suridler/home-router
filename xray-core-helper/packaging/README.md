@@ -12,7 +12,7 @@
 
 `install-from-github.sh` — тонкий bootstrap для публичного GitHub: определяет Linux amd64/arm64, скачивает raw CLI выбранной версии и общий `SHA256SUMS` (два архива и два raw CLI), проверяет SHA256 и запускает `install`. `gh`, токен, Go и распаковка архива не требуются; Node/npm нужны только для web-панели. `--version` фиксирует точную версию (новее, старше или текущую); `--recover` не использует сеть, проверяет сохранённый root-private installer в `/var/lib/xray-core-helper-update` и запускает `install --recover`. API-путь сохраняет проверенную копию текущего installer, подготавливает (stage) целевой архив и использует эту копию для worker; bootstrap требует raw CLI целевой версии.
 
-Обновление: `xray-core-helper update check|status|prepare [VERSION]`, затем явные `apply|retry|rollback OPERATION_ID ACTION_ID`. Автоматического повтора/отката нет. Основная часть U6 реализована локально; реальные два release, upgrade/downgrade и восстановление после сбоя остаются U6.12/T8 и требуют серверной приёмки.
+Обновление: `xray-core-helper update check|status|prepare [VERSION]`, затем явные `apply|retry|rollback OPERATION_ID ACTION_ID`. Автоматического повтора/отката нет. Обновление через web между ранними beta проверено; downgrade, полный retry/rollback и восстановление после сбоя на актуальном bundle требуют отдельной серверной приёмки.
 
 `build-release.py` собирает только committed snapshot. Не используйте незакоммиченный рабочий каталог как источник опубликованной версии. Он создаёт два архива, два raw CLI и `SHA256SUMS` из четырёх строк. `release.json` schema1 содержит необязательное `minimum_installable_version` (из `release-policy.json`); без него нижней границы нет.
 

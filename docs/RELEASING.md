@@ -67,16 +67,16 @@ git push origin "refs/tags/$VERSION"
 
 Дождитесь успешного workflow и проверьте полный набор assets, включая оба raw CLI
 и четыре строки `SHA256SUMS`. Публикация prerelease не означает успешного T8 на
-реальном сервере. Основная реализация U6 и локальные тесты есть, но U6.12 — два
-реальных release, upgrade/downgrade, retry/rollback и восстановление после
-прерывания — остаётся операторской приёмкой. Следующий шаг — чистый snapshot,
+реальном сервере. Основная реализация U6 и обновление через web уже проверялись,
+но downgrade, retry/rollback и восстановление после прерывания на актуальном
+bundle остаются операторской приёмкой. Следующий шаг — чистый snapshot,
 [релизный installer](INSTALLATION.md) и [T8](../xray-core-helper/packaging/T8_MANUAL_SERVER_TEST.md).
 Пользователю сервера не нужны `gh auth login` или токен: репозиторий публичный.
 
 ## Локальная сборка
 
 ```bash
-python3 xray-core-helper/packaging/build-release.py helper-v0.2.0-beta.3 /tmp/helper-dist
+python3 xray-core-helper/packaging/build-release.py helper-vX.Y.Z /tmp/helper-dist
 ```
 
 Команда берёт **committed HEAD**, а не изменённые файлы рабочего дерева. Нужны

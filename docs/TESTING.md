@@ -19,10 +19,54 @@ Unit/fixture PASS не означает успешную установку, for
 Основная процедура — [T8](../xray-core-helper/packaging/T8_MANUAL_SERVER_TEST.md).
 Переустановка ради повторного check/smoke не нужна.
 
+## Текущее состояние — 1 декабря 2026 года
+
+Source snapshot: commit `36e6957cc0566bda4925f494ece294b7f1cb84ae`, тег
+`helper-v0.2.0-beta.13`. Release опубликован как prerelease с шестью assets;
+[GitHub Actions](https://github.com/suridler/home-router/actions/runs/40271496111)
+завершился успешно. Стабильного release пока нет.
+
+Проверка development checkout 30 ноября — 1 декабря:
+
+- рабочее дерево чистое, `main` совпадает с `origin/main`;
+- `go test ./...`, `go build ./cmd/...`, `go vet ./...` helper — PASS;
+- web `npm test` — 188/188 PASS;
+- T8 hermetic fixtures — 32/32 PASS;
+- exporter tests/build/vet — PASS;
+- `git diff --check` — PASS;
+- monitoring compose не разобран: на host есть Docker, но отсутствуют Compose
+  plugin и отдельный `docker-compose`;
+- `go test -race ./...` прошёл во всех пакетах, кроме
+  `internal/geodatadownload`: тест файла 73 703 302 байта превысил
+  15-секундный timeout каждой из трёх HTTP-попыток. Обычный тест того же
+  пакета прошёл. До следующего релиза нужно отделить проверку размера от
+  производительности TLS fixture и проверить эксплуатационный timeout;
+- локальный Go module toolchain и официальный archive Go 1.27.2 по-разному
+  форматируют `internal/readiness/service_test.go`. Committed вариант совпадает
+  с официальным formatter release runner и проходит CI.
+
+Read-only проверка установленного сервера 30 ноября:
+
+- установлен `helper-v0.2.0-beta.11+80385dcd1a96`;
+- Xray, TProxy routing, helper, web и exporter — active;
+- `xray-core-helper.service` и `xrayui-web.service` имеют `Result=success`;
+- `http://127.0.0.1:3000/` отвечает HTTP 200;
+- установленный helper ещё использует `Type=simple`. Приёмка изменения beta.13
+  с `Type=notify`, restart и reboot остаётся открытой;
+- непривилегированный CLI beta.11 не читает заводской TOML из каталога
+  `/usr/share/xray-core-helper` с режимом 0700. Работа daemon и web через API
+  этим наблюдением не опровергается; обычные операторские команды выполнялись
+  через `sudo`.
+
+Эта проверка не меняла службы, конфиги и маршруты. Она не подтверждает LAN,
+чистую установку beta.13, outbound O14.8 и сценарии восстановления updater.
+
 ## Зафиксированные результаты
 
 Сведения перенесены из операторской приёмки и прежних отчётов, а не заново
 проверены на текущем хосте при редактировании документации.
+Формулировки «локально», «не опубликовано» и «не установлено» ниже описывают
+состояние на дату соответствующей записи; более поздние записи их заменяют.
 
 Имена хостов в таблице условные; `TEST-GATEWAY` обозначает тестовый WSL-сервер.
 
