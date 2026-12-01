@@ -73,7 +73,7 @@ test('read-only web APIs use the fake helper when host config paths are unreadab
     client,
     trafficReader: async () => ({ traffic: { in: '0 B/s', out: '0 B/s' }, rates: { in: 0, out: 0 }, source: 'test', error: null })
   });
-  const web = await startWeb(createApp(services));
+  const web = await startWeb(createApp(services, { authentication: false }));
   t.after(() => web.close());
 
   const statusResponse = await fetch(`${web.baseURL}/api/status`);

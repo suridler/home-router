@@ -70,6 +70,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if arguments[0] == "outbound" {
 		return runOutbound(arguments[1:], *configPath, os.Stdin, stdout, stderr)
 	}
+	if arguments[0] == "web-auth" {
+		return runWebAuth(arguments[1:], *configPath, stdout, stderr)
+	}
 	if len(arguments) > 0 && arguments[0] == "network-probe" {
 		if len(arguments) > 2 || (len(arguments) == 2 && arguments[1] != "status") {
 			writeUsage(stderr)

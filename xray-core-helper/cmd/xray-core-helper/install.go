@@ -202,5 +202,8 @@ func runInstall(args []string, config string, in io.Reader, out, stderr io.Write
 		return 1
 	}
 	fmt.Fprintln(out, "Установка завершена.")
+	if err = printInitialWebAuthLink(config, out); err != nil {
+		fmt.Fprintln(out, "Ссылка первичной web-авторизации не создана; выполните: sudo xray-core-helper web-auth initialize-link")
+	}
 	return 0
 }

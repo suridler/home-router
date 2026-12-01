@@ -148,6 +148,9 @@ if [[ $web_mode == 1 ]]; then
     [[ $attempt -lt 100 ]] || { echo "web listener unavailable; inspect systemctl status xrayui-web" >&2; exit 1; }; sleep 0.1
   done
   echo "Setup URL: $base_url/"
+  if [[ $(/usr/local/bin/xray-core-helper web-auth status | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("initialized") else "0")') == 0 ]]; then
+    /usr/local/bin/xray-core-helper web-auth initialize-link
+  fi
   echo 'Bootstrap token is stored privately in /var/lib/xray-core-helper/web/bootstrap-token; do not include it in reports.'
 else echo "Headless mode: sudo xray-core-helper setup"; fi
 trap - ERR

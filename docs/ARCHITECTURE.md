@@ -279,8 +279,13 @@ Web работает как `xrayui-web` с группой `xray-core-helper`. �
 требует Node или web account.
 
 Остановка Helper/web/exporter не выключает data plane. Уже работающая web-панель
-при недоступном Helper показывает ошибку. HTTP-аутентификация и полная защита
-browser mutations пока отсутствуют: beta остаётся на loopback с туннелем.
+при недоступном Helper показывает ошибку. Web требует серверную сессию для
+рабочих страниц и API. Первый администратор создаётся только по одноразовой
+ссылке Helper; CLI-сброс отзывает все сессии и выпускает новую ссылку.
+Изменяющие browser-запросы защищены CSRF-токеном. Credentials и сессии
+принадлежат Helper SQLite, web хранит только cookie в браузере. Без HTTPS трафик
+LAN не защищён от прослушивания, поэтому внешний доступ публикуется через VPN
+или HTTPS reverse proxy.
 
 Только выделенный sysctl oneshot получает `ReadWritePaths=/proc/sys`.
 Daemon сохраняет `ProtectKernelTunables=true`. Executable/config oneshot

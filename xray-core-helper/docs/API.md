@@ -35,6 +35,13 @@ sudo curl --silent --show-error \
 | `POST /v1/setup/adopt` | Явное принятие существующей установки |
 | `POST /v1/setup/recover` | Восстановление прерванной настройки |
 | `GET /v1/web/settings` | Параметры web listener/control и `exporterURL` |
+| `GET /v1/web/auth/status` | Состояние первичной web-авторизации без секретов |
+| `POST /v1/web/auth/initialization` | Выпуск одноразового токена до первой настройки |
+| `POST /v1/web/auth/initialize` | Создание администратора и первой сессии |
+| `POST /v1/web/auth/login` | Проверка credentials и выпуск сессии |
+| `POST /v1/web/auth/validate` | Проверка сессии и, при необходимости, CSRF |
+| `POST /v1/web/auth/logout` | Отзыв одной сессии |
+| `POST /v1/web/auth/reset` | Удаление credentials, отзыв сессий и новый токен |
 
 Во время первичной настройки работает ограниченный набор setup/web API. Нельзя считать обычные конфигурационные endpoints доступными до завершения настройки. Web bootstrap использует временный приватный token; после передачи управления он отзывается. Standalone setup (`xray-core-helper setup`) требует root, останавливает helper/web, берёт runtime lock и выполняет настройку в процессе без запросов к этому socket; `setup --recover` работает в том же автономном режиме, а `setup --status` остаётся обычным чтением через socket.
 

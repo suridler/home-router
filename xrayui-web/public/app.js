@@ -157,14 +157,17 @@ document.addEventListener('alpine:init', () => {
       return `${this.formatDate(result.checkedAt)} · DNS: ${state(result.dns?.status)} · шлюз ${result.gateway || 'не определён'}: ${state(result.gatewayPing?.status)} · HTTPS: ${https} (HTTP ${result.httpStatus || '—'}, ожидается ${result.expectedStatus}) · ${result.durationMs} мс`;
     },
     navigate(view) { window.location.hash = '#' + view; this.syncNavigation(); this.navigationOpen = false; if (this.status && this.activeView === 'status') this.refreshHomeEvents(); },
+    async logout() { try { await this.api('/api/auth/logout', { method: 'POST' }); } finally { window.location.replace('/auth.html'); } },
     async api(path, options = {}) {
       const setupHeaders = path.startsWith('/api/setup') && this.setupToken ? { 'X-Bootstrap-Token': this.setupToken } : {};
+	  const csrf = (typeof document.cookie === 'string' ? document.cookie : '').split('; ').find(value => value.startsWith('xrayui_csrf='))?.split('=').slice(1).join('=');
+	  const csrfHeaders = options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method) && csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf) } : {};
       const controller = new AbortController();
       const timeoutMs = options.timeoutMs || (options.method && options.method !== 'GET' ? 3 * 60 * 1000 : 15000);
       const { timeoutMs: _timeoutMs, ...fetchOptions } = options;
       const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetch(path, { ...fetchOptions, headers: { ...setupHeaders, ...(fetchOptions.headers || {}) }, signal: controller.signal });
+        const response = await fetch(path, { ...fetchOptions, headers: { ...setupHeaders, ...csrfHeaders, ...(fetchOptions.headers || {}) }, signal: controller.signal });
         const type = response.headers.get('content-type') || '';
         const data = type.includes('application/json') ? await response.json() : { message: await response.text() || `Request failed (${response.status})` };
         if (!response.ok) {

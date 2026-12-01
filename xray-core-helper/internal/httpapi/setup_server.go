@@ -19,12 +19,21 @@ type SetupService interface {
 }
 
 func NewSetupServer(version string, service SetupService, web ...api.WebSettingsResponse) *http.Server {
+	return newSetupServer(version, service, nil, web...)
+}
+
+func NewSetupServerWithAuth(version string, service SetupService, auth WebAuthService, web ...api.WebSettingsResponse) *http.Server {
+	return newSetupServer(version, service, auth, web...)
+}
+
+func newSetupServer(version string, service SetupService, auth WebAuthService, web ...api.WebSettingsResponse) *http.Server {
 	mux := http.NewServeMux()
 	if len(web) > 0 {
 		registerWebSettings(mux, &web[0])
 	} else {
 		registerWebSettings(mux, nil)
 	}
+	registerWebAuth(mux, auth)
 	mux.HandleFunc("/v1/health", methods(map[string]http.HandlerFunc{http.MethodGet: func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, api.HealthResponse{Status: setupStatus(service.Status()), Version: version})
 	}}))

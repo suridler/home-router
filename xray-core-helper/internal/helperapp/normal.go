@@ -41,6 +41,7 @@ import (
 	"home-router/xray-core-helper/internal/templateprojection"
 	"home-router/xray-core-helper/internal/templatestatus"
 	"home-router/xray-core-helper/internal/transaction"
+	"home-router/xray-core-helper/internal/webauth"
 	"home-router/xray-core-helper/internal/xrayconfig"
 	"home-router/xray-core-helper/internal/xrayservice"
 	"home-router/xray-core-helper/internal/xrayvalidation"
@@ -101,6 +102,11 @@ func (a *application) buildNormal(ctx context.Context, setupState *setup.Service
 			cleanup.close()
 		}
 	}()
+	webAuth, err := webauth.Open(ctx, a.config.Storage.Database)
+	if err != nil {
+		return nil, err
+	}
+	cleanup.add(webAuth.Close)
 
 	settingsService, err := systemsettings.New(a.configPath, a.config)
 	if err != nil {
@@ -315,6 +321,7 @@ func (a *application) buildNormal(ctx context.Context, setupState *setup.Service
 		return nil, err
 	}
 	server := httpapi.NewServer(a.version, reader, engine, domains, httpapi.ServerServices{
+		WebAuth:         webAuth,
 		NetworkProbe:    networkProbe,
 		DomainReconcile: domainReconciler,
 		Web:             &webSettings,

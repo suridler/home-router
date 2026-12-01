@@ -32,7 +32,7 @@
           </div></template>
         </nav>
         <a class="sidebar-version" href="#updates" @click.prevent="navigate('updates')"><span>Версия системы</span><strong x-text="updateCurrentVersion()"></strong></a>
-        <div class="sidebar-footer"><span class="connection-dot" :class="{ 'connection-dot--offline': statusStale || !status }"></span><span x-text="statusStale ? 'Нет свежих данных helper' : !status ? 'Ожидаем данные helper' : 'Связь с helper установлена'"></span></div>
+        <div class="sidebar-footer"><span class="connection-dot" :class="{ 'connection-dot--offline': statusStale || !status }"></span><span x-text="statusStale ? 'Нет свежих данных helper' : !status ? 'Ожидаем данные helper' : 'Связь с helper установлена'"></span><button class="text-button" type="button" @click="logout()">Выйти</button></div>
       </aside>
 
       <main class="main">

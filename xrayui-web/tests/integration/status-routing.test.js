@@ -4,7 +4,9 @@ const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { after, before, test } = require('node:test');
 const { promisify } = require('node:util');
-const { app } = require('../../app');
+const { createApp } = require('../../app');
+const backend = require('../../services/backend');
+const app = createApp(backend, { authentication: false });
 
 const execFileAsync = promisify(execFile);
 

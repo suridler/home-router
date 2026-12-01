@@ -62,7 +62,7 @@ test('routing and outbound mutations preserve helper contracts and errors', asyn
     controlEnabled: true,
     trafficReader: async () => ({})
   });
-  const web = await startWeb(createApp(services));
+  const web = await startWeb(createApp(services, { authentication: false }));
   t.after(() => web.close());
 
   const preview = await fetch(`${web.baseURL}/api/outbound-drafts/import`, {

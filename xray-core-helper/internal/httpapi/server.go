@@ -27,6 +27,7 @@ const MaxRequestBodyBytes = 1 << 20
 const longOperationWriteTimeout = 20 * time.Minute
 
 type ServerServices struct {
+	WebAuth         WebAuthService
 	ConfigRollback  ConfigRollbackService
 	DomainReconcile DomainReconcileService
 	NetworkProbe    NetworkProbeService
@@ -185,6 +186,7 @@ func NewServer(version string, reader xrayconfig.Reader, adopter ConfigService, 
 	registerConnectivity(mux, services)
 	registerNetworkProbe(mux, services.NetworkProbe, services.ApplyTemplate)
 	registerWebSettings(mux, services.Web)
+	registerWebAuth(mux, services.WebAuth)
 	if services.Setup != nil {
 		setupHandler := NewSetupServer(version, services.Setup).Handler
 		for _, path := range []string{"/v1/setup", "/v1/setup/interfaces", "/v1/setup/plan", "/v1/setup/apply", "/v1/setup/adopt", "/v1/setup/recover"} {

@@ -98,7 +98,7 @@ test('web update routes forward the matching status and lifecycle payloads', asy
     controlEnabled: true,
     trafficReader: async () => ({})
   });
-  const web = await startWeb(createApp(backend));
+  const web = await startWeb(createApp(backend, { authentication: false }));
   t.after(() => web.close());
 
   const status = await fetch(`${web.baseURL}/api/helper-update`);
@@ -145,7 +145,7 @@ test('all update POST routes are denied with 403 when control is disabled, inclu
     controlEnabled: false,
     trafficReader: async () => ({})
   });
-  const web = await startWeb(createApp(backend));
+  const web = await startWeb(createApp(backend, { authentication: false }));
   t.after(() => web.close());
 
   const responses = await Promise.all(['check', 'prepare', 'apply', 'retry', 'rollback'].map(action => fetch(`${web.baseURL}/api/helper-update/${action}`, {
@@ -170,7 +170,7 @@ test('update routes reject unknown fields, invalid IDs and non-exact versions be
     controlEnabled: true,
     trafficReader: async () => ({})
   });
-  const web = await startWeb(createApp(backend));
+  const web = await startWeb(createApp(backend, { authentication: false }));
   t.after(() => web.close());
 
   const cases = [
@@ -206,7 +206,7 @@ test('typed helper update failures keep helper status and code', async t => {
     controlEnabled: true,
     trafficReader: async () => ({})
   });
-  const web = await startWeb(createApp(backend));
+  const web = await startWeb(createApp(backend, { authentication: false }));
   t.after(() => web.close());
 
   const response = await fetch(`${web.baseURL}/api/helper-update/apply`, {

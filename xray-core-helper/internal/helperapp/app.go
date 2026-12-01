@@ -23,6 +23,7 @@ import (
 	"home-router/xray-core-helper/internal/templatevalidation"
 	"home-router/xray-core-helper/internal/unixhttp"
 	"home-router/xray-core-helper/internal/webapp"
+	"home-router/xray-core-helper/internal/webauth"
 	"home-router/xray-core-helper/internal/xrayservice"
 )
 
@@ -153,14 +154,18 @@ func (a *application) buildSetup() (*setupBundle, error) {
 		return nil, err
 	}
 	setupService := setup.NewStartupService(a.setupStartup, discovery, engine)
-	server := httpapi.NewSetupServer(a.version, setupService, webSettingsResponse(a.config.Web, a.webEnabled))
+	auth, err := webauth.Open(context.Background(), a.config.Storage.Database)
+	if err != nil {
+		return nil, err
+	}
+	server := httpapi.NewSetupServerWithAuth(a.version, setupService, auth, webSettingsResponse(a.config.Web, a.webEnabled))
 	expected := xrayservice.Installation{Unit: "xray.service", Binary: a.config.Xray.Binary, Config: a.config.Xray.Config, AssetDir: a.config.Xray.AssetDir}
 	server.Handler = xrayservice.Guard(server.Handler, expected, xrayservice.New().Resolve, nil)
 	return &setupBundle{
 		service: setupService,
 		server:  server,
 		handler: server.Handler,
-		close:   func() {},
+		close:   func() { _ = auth.Close() },
 	}, nil
 }
 
