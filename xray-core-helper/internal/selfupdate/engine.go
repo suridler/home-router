@@ -941,13 +941,7 @@ func (e *Engine) verifyServices(ctx context.Context, op *Operation, checkWeb boo
 			if host == "0.0.0.0" || host == "::" {
 				host = "127.0.0.1"
 			}
-			req, _ = http.NewRequestWithContext(wait, "GET", "http://"+net.JoinHostPort(host, strconv.Itoa(cfg.Web.Port))+"/", nil)
-			plain := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			resp, err = plain.Do(req)
-			ok = err == nil && resp.StatusCode == 200
-			if resp != nil {
-				resp.Body.Close()
-			}
+			ok = webReady(wait, "http://"+net.JoinHostPort(host, strconv.Itoa(cfg.Web.Port)))
 		}
 		if ok {
 			return nil

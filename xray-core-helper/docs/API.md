@@ -323,6 +323,12 @@ CLI: `xray-core-helper update check|status|prepare [VERSION]`,
 `update apply|retry|rollback OPERATION_ID ACTION_ID`. Если daemon недоступен,
 bootstrap `--recover` использует сохранённый installer офлайн.
 
+Проверка установленной панели допускает HTTP 200 на `/` либо HTTP 302 строго
+на `/auth.html` с последующим HTTP 200 от этой страницы. Пароль для проверки
+не требуется; другие перенаправления, недоступная страница входа и ошибки HTTP
+не подтверждают успешную установку. Эта проверка дополняет проверку версии и
+состояния helper через Unix-сокет.
+
 ## История ошибок
 
 - `GET /v1/errors?limit=5` — последние отдельные ошибки, newest first. По умолчанию

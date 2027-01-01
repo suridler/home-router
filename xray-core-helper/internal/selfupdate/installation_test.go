@@ -229,6 +229,10 @@ func TestWebWaitsForHelperBeforeStarting(t *testing.T) {
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !webStarted.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/auth.html", http.StatusFound)
 		}
 	}))
 	defer web.Close()
