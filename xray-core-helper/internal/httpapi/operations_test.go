@@ -307,3 +307,13 @@ func TestHelperJournalHTTP(t *testing.T) {
 		t.Fatalf("response=%d %s calls=%#v", response.Code, response.Body.String(), logs.calls)
 	}
 }
+
+func TestValidationHTTPIncludesSafeDiagnostic(t *testing.T) {
+	validation := &validationFake{err: &xrayvalidation.Error{Code: xrayvalidation.CodeValidationFailed, Diagnostic: "failed to load geoip > list not found"}}
+	response := httptest.NewRecorder()
+	operationsServer(ServerServices{Validation: validation}).Handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/xray/config/validate", nil))
+	assertAPIError(t, response, http.StatusUnprocessableEntity, "validation_failed")
+	if !strings.Contains(response.Body.String(), "failed to load geoip") {
+		t.Fatal(response.Body.String())
+	}
+}

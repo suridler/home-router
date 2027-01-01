@@ -49,12 +49,22 @@ func (e *Engine) xrayUpgradeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.TrimPrefix(r.URL.Path, "/v1/xray-upgrade/")
-	if action != "apply" && action != "retry" && action != "rollback" {
+	if action != "apply" && action != "retry" && action != "rollback" && action != "cancel" {
 		respondError(w, 404, "not_found", "endpoint not found")
 		return
 	}
 	if input.ActionID == "" || (action == "apply" && input.OperationID != "") || (action != "apply" && requiredID(input.OperationID) != nil) {
 		respondError(w, 400, "invalid_request", "valid action and operation ids required")
+		return
+	}
+	// cancel only updates the operation journal under operation.lock.
+	if action == "cancel" {
+		s, err := e.RequestXrayUpgrade(r.Context(), action, input)
+		if err != nil {
+			updateError(w, err)
+			return
+		}
+		respond(w, 200, map[string]any{"operation": s.Public()})
 		return
 	}
 	lease, err := coordinator.Acquire(r.Context())

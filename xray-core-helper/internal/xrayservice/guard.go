@@ -2,6 +2,7 @@ package xrayservice
 
 import (
 	"context"
+	"home-router/xray-core-helper/internal/api"
 	"net/http"
 	"time"
 )
@@ -26,6 +27,9 @@ func Guard(next http.Handler, expected Installation, resolve func(context.Contex
 }
 
 func requiresServicePaths(r *http.Request) bool {
+	if api.IsWebAuthPath(r.URL.Path) {
+		return false
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return false
 	}

@@ -33,6 +33,7 @@ type XrayUpgrade struct {
 	State           string    `json:"state"`
 	Stage           string    `json:"stage"`
 	Error           string    `json:"error,omitempty"`
+	Diagnostic      string    `json:"diagnostic,omitempty"`
 	BackupReady     bool      `json:"backupReady"`
 	Changed         bool      `json:"changed"`
 	UpdatedAt       time.Time `json:"updatedAt"`
@@ -48,7 +49,7 @@ func (s *XrayUpgrade) Public() any {
 	if s == nil {
 		return nil
 	}
-	return map[string]any{"id": s.ID, "actionId": s.ActionID, "action": s.Action, "version": s.Version, "previousVersion": s.PreviousVersion, "state": s.State, "stage": s.Stage, "error": s.Error, "backupReady": s.BackupReady, "changed": s.Changed, "updatedAt": s.UpdatedAt, "events": s.Events}
+	return map[string]any{"id": s.ID, "actionId": s.ActionID, "action": s.Action, "version": s.Version, "previousVersion": s.PreviousVersion, "state": s.State, "stage": s.Stage, "error": s.Error, "diagnostic": s.Diagnostic, "canCancel": s.State == "failed" && !s.Changed, "backupReady": s.BackupReady, "changed": s.Changed, "updatedAt": s.UpdatedAt, "events": s.Events}
 }
 func (e *Engine) xrayUpgradeState() (*XrayUpgrade, error) {
 	var s XrayUpgrade
@@ -191,13 +192,25 @@ func (e *Engine) RequestXrayUpgrade(ctx context.Context, action string, input Re
 		return nil, err
 	}
 	if old != nil && old.ActionID == input.ActionID {
-		if old.Action != action {
+		if old.Action != action && !(action == "retry" && old.Action == "rollback") {
 			return nil, errors.New("action_id_conflict")
 		}
 		return old, nil
 	}
 	if xrayUpgradeActive(old) {
 		return nil, ErrBusy
+	}
+	// Cancellation only closes an unchanged failed attempt. It must remain
+	// available even when unrelated configuration recovery blocks installation.
+	if action == "cancel" {
+		if old == nil || old.ID != input.OperationID || old.State != "failed" || old.Changed {
+			return nil, ErrBusy
+		}
+		old.ActionID = input.ActionID
+		old.Action = action
+		old.State = "cancelled"
+		old.Events = append(old.Events, time.Now().Format(time.RFC3339)+" cancelled")
+		return old, e.saveXrayUpgrade(old)
 	}
 	install, err := e.Store.Load()
 	if err != nil {
@@ -238,11 +251,16 @@ func (e *Engine) RequestXrayUpgrade(ctx context.Context, action string, input Re
 	default:
 		return nil, errors.New("invalid Xray update action")
 	}
+	// A retry after failed rollback must never reinstall the rejected candidate.
+	if action == "retry" && old != nil && old.Action == "rollback" {
+		action = "rollback"
+	}
 	s.ActionID = input.ActionID
 	s.Action = action
 	s.State = "launching"
 	s.Stage = "launching"
 	s.Error = ""
+	s.Diagnostic = ""
 	if err = e.saveXrayUpgrade(s); err != nil {
 		return nil, err
 	}
@@ -262,7 +280,7 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 	if requiredID(id) != nil || requiredID(actionID) != nil {
 		return errors.New("invalid worker id")
 	}
-	unlock, err := Lock(filepath.Join(e.Store.Root, "operation.lock"))
+	unlock, err := waitForWorkerLock(ctx, filepath.Join(e.Store.Root, "operation.lock"))
 	if err != nil {
 		return err
 	}
@@ -368,7 +386,8 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 		}
 		s.ConfigHash = before
 		if err = validateNewXray(ctx, filepath.Join(dir, "candidate"), s.Config, s.Assets, logFile); err != nil {
-			return err
+			_, s.Diagnostic, _ = transaction.ErrorInfo(err)
+			return errors.New("xray_config_validation_failed")
 		}
 		after, err := fileHash(s.Config)
 		if err != nil || before != after {
@@ -480,8 +499,9 @@ func validateNewXray(ctx context.Context, binary, config, assets string, log io.
 		err = validator.Validate(ctx, config)
 	}
 	if err != nil {
-		fmt.Fprintln(log, "New Xray configuration validation failed")
-		return errors.New("xray_config_validation_failed")
+		_, message, _ := transaction.ErrorInfo(err)
+		fmt.Fprintln(log, message)
+		return err
 	}
 	return nil
 }

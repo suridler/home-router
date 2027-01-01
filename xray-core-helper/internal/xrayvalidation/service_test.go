@@ -206,3 +206,34 @@ func TestValidateRejectsMalformedHelperMarkupBeforeXray(t *testing.T) {
 		t.Fatalf("failure=%v calls=%d", err, len(runner.calls))
 	}
 }
+
+func TestDefaultRunnerReturnsSafeXrayDiagnostic(t *testing.T) {
+	config := testconfig.Defaults()
+	dir := t.TempDir()
+	config.Xray.Config = dir + "/active.jsonc"
+	config.Xray.Binary = dir + "/xray"
+	if err := os.WriteFile(config.Xray.Config, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho 'failed to build routing config'\necho 'failed to load GeoIP > list not found: secret-list at line 12 char 3' >&2\nexit 23\n"
+	if err := os.WriteFile(config.Xray.Binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service, err := New(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.Validate(context.Background())
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Code != CodeValidationFailed {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"failed to build routing config", "failed to load geoip", "list not found", "at line 12 char 3"} {
+		if !strings.Contains(failure.Diagnostic, want) {
+			t.Fatalf("missing %q: %+v", want, failure)
+		}
+	}
+	if strings.Contains(failure.Diagnostic, "secret-list") {
+		t.Fatal("config value leaked")
+	}
+}

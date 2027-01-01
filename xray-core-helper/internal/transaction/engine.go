@@ -18,6 +18,7 @@ import (
 
 	"home-router/xray-core-helper/internal/coordinator"
 	"home-router/xray-core-helper/internal/nativebinding"
+	"home-router/xray-core-helper/internal/xraydiagnostic"
 )
 
 const maxTransactionConfigBytes = 16 << 20
@@ -706,8 +707,10 @@ func (validator *XrayValidator) Validate(ctx context.Context, configPath string)
 
 	command := exec.CommandContext(ctx, validator.binary, "run", "-test", "-config", configPath)
 	command.Env = []string{"XRAY_LOCATION_ASSET=" + validator.assetDir}
-	command.Stdout = io.Discard
-	command.Stderr = io.Discard
+	var output xraydiagnostic.Capture
+	command.Stdout = &output
+	command.Stderr = &output
+	command.WaitDelay = time.Second
 	if err := command.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return publicError("validation_timeout", "Xray validation exceeded its time limit", 503, ctx.Err())
@@ -719,7 +722,7 @@ func (validator *XrayValidator) Validate(ctx context.Context, configPath string)
 		if !errors.As(err, &exit) || exit.ExitCode() < 0 {
 			return publicError("validation_unavailable", "Xray validation process could not start", 503, nil)
 		}
-		return ErrValidationFailed
+		return publicError("validation_failed", "Xray rejected the candidate configuration: "+output.Summary(), 422, ErrValidationFailed)
 	}
 	return nil
 }

@@ -66,11 +66,13 @@
           <dl class="kv-list"><div><dt>Установленная версия</dt><dd x-text="coreUpdate?.currentVersion || 'Нет данных'"></dd></div><div><dt>Последняя стабильная версия</dt><dd x-text="coreUpdateCheck?.latestVersion || 'Не проверено'"></dd></div></dl>
           <p class="notice notice--warning" x-show="coreUpdateReadError" x-text="coreUpdateReadError"></p>
           <p class="notice notice--warning" x-show="coreUpdateError" x-text="coreUpdateError" role="alert"></p>
-          <p class="notice notice--warning" x-show="coreUpdateFailed()" role="alert">Операция не завершена: <span x-text="coreUpdate?.operation?.error"></span>. Выберите повтор или восстановление предыдущего бинарника. Автоматического отката нет.</p>
+          <p class="notice notice--warning" x-show="coreUpdateFailed()" role="alert">Операция не завершена: <span x-text="coreUpdate?.operation?.error"></span>. Выберите повтор, доступный откат или отмену попытки до замены бинарника. Автоматического отката нет.</p>
+          <pre class="notice notice--warning" x-show="coreUpdate?.operation?.diagnostic" x-text="coreUpdate?.operation?.diagnostic"></pre>
           <div class="actions">
             <button class="secondary" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy || coreUpdateActive()" @click="checkCoreUpdate()">Проверить версию Xray</button>
             <button class="primary" x-show="coreUpdateCheck?.updateAvailable &amp;&amp; !coreUpdateFailed()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy || coreUpdateActive()" @click="runCoreUpdate('apply')">Обновить Xray</button>
-            <button class="secondary" x-show="coreUpdateFailed()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('retry')">Повторить обновление / запуск</button>
+            <button class="secondary" x-show="coreUpdateFailed()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('retry')" x-text="coreUpdate?.operation?.action === 'rollback' ? 'Повторить откат / запуск' : 'Повторить обновление / запуск'"></button>
+            <button class="secondary" x-show="coreUpdateCanCancel()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('cancel')">Отменить неудачную попытку</button>
             <button class="danger" x-show="coreUpdateFailed() &amp;&amp; coreUpdate?.operation?.backupReady" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('rollback')">Вернуть предыдущий бинарник</button>
           </div>
           <p class="notice" x-show="coreUpdateActive()">Обновление выполняется в фоне. При замене бинарника helper кратковременно перезапускается; состояние операции сохраняется.</p>

@@ -11,6 +11,7 @@ import (
 	"home-router/xray-core-helper/internal/bootstrap"
 	"home-router/xray-core-helper/internal/commandrunner"
 	"home-router/xray-core-helper/internal/nativebinding"
+	"home-router/xray-core-helper/internal/xraydiagnostic"
 )
 
 const commandTimeout = 2 * time.Minute
@@ -26,9 +27,10 @@ const (
 	CodeCommandFailed    Code = "command_failed"
 )
 
-// Error contains a stable code and no command details or output.
+// Error contains a stable code and an optional safe diagnostic projection.
 type Error struct {
-	Code Code
+	Code       Code
+	Diagnostic string
 }
 
 func (failure *Error) Error() string {
@@ -61,8 +63,17 @@ func (runner boundedRunner) Run(ctx context.Context, executable string, args []s
 	if executable != runner.executable {
 		return &commandrunner.Error{Failure: commandrunner.FailureInvalidInput}
 	}
-	_, err := runner.runner.Run(ctx, args)
-	return err
+	result, err := runner.runner.Run(ctx, args)
+	if err == nil {
+		return nil
+	}
+	failure := commandFailure(err)
+	if failure.Code == CodeValidationFailed {
+		output := append(result.Stdout(), '\n')
+		output = append(output, result.Stderr()...)
+		failure.Diagnostic = xraydiagnostic.Summary(output)
+	}
+	return failure
 }
 
 type Service struct {
@@ -91,8 +102,7 @@ func New(config bootstrap.Config, runner CommandRunner) (*Service, error) {
 	}, nil
 }
 
-// Validate checks only the configured active Xray config and returns no
-// command output or config content.
+// Validate checks the active config and exposes only safe diagnostic phrases.
 func (service *Service) Validate(ctx context.Context) (Result, error) {
 	if service == nil || service.runner == nil || ctx == nil {
 		return Result{}, &Error{Code: CodeCommandFailed}
@@ -129,6 +139,10 @@ func contextFailure(err error) *Error {
 }
 
 func commandFailure(err error) *Error {
+	var failure *Error
+	if errors.As(err, &failure) {
+		return failure
+	}
 	var runnerErr *commandrunner.Error
 	if !errors.As(err, &runnerErr) {
 		return &Error{Code: CodeCommandFailed}

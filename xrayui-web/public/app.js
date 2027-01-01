@@ -954,12 +954,14 @@ document.addEventListener('alpine:init', () => {
       }
     },
     coreUpdateActive() { return ['launching', 'running'].includes(this.coreUpdate?.operation?.state); },
+    coreUpdateCanCancel() { return this.coreUpdateFailed() && this.coreUpdate?.operation?.canCancel === true; },
     coreUpdateFailed() { return this.coreUpdate?.operation?.state === 'failed'; },
     coreUpdateStage() {
       const op = this.coreUpdate?.operation;
       if (!op) return 'Обновление ещё не запускалось';
       const labels = { launching: 'Запуск операции', download: 'Скачивание и проверка контрольной суммы', stop_helper: 'Подготовка к замене', validate: 'Проверка конфига новым Xray', backup: 'Сохранение предыдущего бинарника', replace_binary: 'Замена бинарника', restore_binary: 'Восстановление предыдущего бинарника', restart_xray: 'Перезапуск Xray', completed: 'Завершено' };
       if (op.state === 'succeeded') return 'Xray обновлён';
+      if (op.state === 'cancelled') return 'Неудачная попытка отменена';
       if (op.state === 'rolled_back') return 'Предыдущий бинарник восстановлен';
       return `${this.coreUpdateFailed() ? 'Ошибка · ' : ''}${labels[op.stage] || op.stage}`;
     },
@@ -970,7 +972,9 @@ document.addEventListener('alpine:init', () => {
         this.coreUpdate = await this.api('/api/xray-upgrade');
         this.coreUpdateReadError = '';
         const op = this.coreUpdate?.operation;
-        if (this.coreAction && op?.actionId === this.coreAction.actionId) this.coreAction = null;
+        // Fresh status allows another explicit choice after a lost response.
+        // Helper checks operation IDs and serializes conflicting commands.
+        if (this.coreAction && (op?.actionId === this.coreAction.actionId || !this.coreUpdateActive())) this.coreAction = null;
         if (op?.state === 'succeeded') this.coreUpdateCheck = null;
       } catch (error) { this.coreUpdateReadError = 'Нет ответа helper. Операция могла продолжиться; обновляем её состояние.'; }
       finally { this.coreUpdateLoading = false; }
@@ -985,12 +989,12 @@ document.addEventListener('alpine:init', () => {
     async runCoreUpdate(action) {
       if (this.coreUpdateBusy || this.coreUpdateActive() || !this.coreUpdate?.controlEnabled) return;
       if (this.coreAction && this.coreAction.action !== action) { this.coreUpdateError = 'Сначала получите результат предыдущей команды обновления.'; return; }
-      const messages = { apply: 'Обновить Xray до последней стабильной версии? Xray будет перезапущен, соединения могут прерваться. Конфиг и геобазы сохраняются.', retry: 'Повторить обновление и запуск выбранной версии Xray?', rollback: 'Восстановить предыдущий бинарник и перезапустить Xray? Конфиг и геобазы сохраняются.' };
+      const messages = { apply: 'Обновить Xray до последней стабильной версии? Xray будет перезапущен, соединения могут прерваться. Конфиг и геобазы сохраняются.', retry: this.coreUpdate?.operation?.action === 'rollback' ? 'Повторить восстановление предыдущего бинарника и запуск Xray?' : 'Повторить обновление и запуск выбранной версии Xray?', cancel: 'Завершить неудачную попытку обновления? Бинарник Xray не менялся. Журнал ошибки сохранится.', rollback: 'Восстановить предыдущий бинарник и перезапустить Xray? Конфиг и геобазы сохраняются.' };
       if (!window.confirm(messages[action])) return;
       this.coreUpdateBusy = true; this.coreUpdateError = '';
-      const operationId = this.coreUpdate?.operation?.id;
-      this.coreAction ||= { action, actionId: this.newUpdateActionId(), ...(action === 'apply' ? {} : { operationId }) };
-      const { actionId } = this.coreAction;
+      const currentOperationId = this.coreUpdate?.operation?.id;
+      this.coreAction ||= { action, actionId: this.newUpdateActionId(), ...(action === 'apply' ? {} : { operationId: currentOperationId }) };
+      const { actionId, operationId } = this.coreAction;
       try {
         const result = await this.api(`/api/xray-upgrade/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ actionId, ...(action === 'apply' ? {} : { operationId }) }) });
         this.coreUpdate.operation = result.operation; this.coreAction = null;

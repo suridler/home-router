@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"home-router/xray-core-helper/internal/api"
 	"home-router/xray-core-helper/internal/safeapply"
 )
 
@@ -14,7 +15,7 @@ func rebootGate(next http.Handler, service ApplyTemplateService) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || (r.Method == http.MethodPost && (r.URL.Path == "/v1/errors/collect" || r.URL.Path == "/v1/network/probe")) || r.URL.Path == "/v1/templates/refresh" || strings.HasPrefix(r.URL.Path, "/v1/safe-apply/") {
+		if api.IsWebAuthPath(r.URL.Path) || r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions || (r.Method == http.MethodPost && (r.URL.Path == "/v1/errors/collect" || r.URL.Path == "/v1/network/probe")) || r.URL.Path == "/v1/templates/refresh" || strings.HasPrefix(r.URL.Path, "/v1/safe-apply/") {
 			next.ServeHTTP(w, r)
 			return
 		}

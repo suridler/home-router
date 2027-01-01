@@ -45,11 +45,13 @@ type recoveryFake struct {
 func (fake recoveryFake) Status() geodatarecovery.Status { return fake.status }
 
 func healthyDependencies() (configFake, databaseFake, xrayAPIFake, recoveryFake) {
-	return configFake{status: api.StatusResponse{
+	config := configFake{status: api.StatusResponse{
 		ConfigState: "parsed", ConfigReadable: true, ConfigParsed: true,
-	}}, databaseFake{}, xrayAPIFake{}, recoveryFake{status: geodatarecovery.Status{
+	}}
+	recovery := recoveryFake{status: geodatarecovery.Status{
 		Code: geodatarecovery.RecoveryNone.String(),
 	}}
+	return config, databaseFake{}, xrayAPIFake{}, recovery
 }
 
 func TestCheckReportsFixedHealthyProjection(t *testing.T) {

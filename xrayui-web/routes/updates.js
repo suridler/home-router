@@ -102,6 +102,7 @@ function registerUpdateRoutes(app, backend) {
     res.status(202).json(await backend.applyCoreUpdate(parsed.value.actionId));
   }));
   router.post('/api/xray-upgrade/retry', mutation((operationId,actionId) => backend.retryCoreUpdate(operationId,actionId)));
+  router.post('/api/xray-upgrade/cancel', mutation((operationId,actionId) => backend.cancelCoreUpdate(operationId,actionId)));
   router.post('/api/xray-upgrade/rollback', mutation((operationId,actionId) => backend.rollbackCoreUpdate(operationId,actionId)));
 
   app.use(router);

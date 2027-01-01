@@ -71,3 +71,23 @@ func TestPartialRecoveryBlocksWritesWithoutClaimingRebootReady(t *testing.T) {
 		t.Fatal("misleading recovery projection")
 	}
 }
+
+func TestRecoveryGateKeepsAuthenticationAvailable(t *testing.T) {
+	fake := &applyTemplateFake{transaction: transactionFixture()}
+	for _, phase := range []safeapply.Phase{safeapply.PhaseAwaitingReboot, safeapply.PhaseRollingBack} {
+		fake.transaction.Phase = phase
+		h := rebootGate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), fake)
+		for _, suffix := range []string{"reset", "initialization", "initialize", "login", "validate", "logout"} {
+			r := httptest.NewRecorder()
+			h.ServeHTTP(r, httptest.NewRequest("POST", "/v1/web/auth/"+suffix, nil))
+			if r.Code != 204 {
+				t.Fatalf("auth %s blocked during %s", suffix, phase)
+			}
+		}
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("POST", "/v1/web/auth/reset/extra", nil))
+		if r.Code != 409 {
+			t.Fatal("unknown path bypassed recovery gate")
+		}
+	}
+}

@@ -21,6 +21,14 @@ type WebAuthService interface {
 	Reset(context.Context) (string, time.Time, error)
 }
 
+// NewWebAuthHandler reuses the ordinary auth contract in installation recovery
+// without constructing configuration writers or background jobs.
+func NewWebAuthHandler(service WebAuthService) http.Handler {
+	mux := http.NewServeMux()
+	registerWebAuth(mux, service)
+	return limitRequestBody(mux)
+}
+
 func registerWebAuth(mux *http.ServeMux, service WebAuthService) {
 	unavailable := func(w http.ResponseWriter) bool {
 		if service == nil {

@@ -218,7 +218,11 @@ func writeValidationError(w http.ResponseWriter, err error) {
 	if failure.Code == xrayvalidation.CodeValidationFailed {
 		status = http.StatusUnprocessableEntity
 	}
-	writeAPIError(w, status, string(failure.Code), "Xray validation failed")
+	message := "Xray validation failed"
+	if failure.Code == xrayvalidation.CodeValidationFailed && failure.Diagnostic != "" {
+		message += ": " + failure.Diagnostic
+	}
+	writeAPIError(w, status, string(failure.Code), message)
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"home-router/xray-core-helper/internal/api"
 	"home-router/xray-core-helper/internal/coordinator"
 	"home-router/xray-core-helper/internal/jsonrequest"
 )
@@ -22,6 +23,12 @@ type Request struct {
 // choose an executable, installation root, service unit or filesystem path.
 func (e *Engine) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Authentication is required to access the recovery UI. It never writes
+		// Xray/system files; the installer stops the daemon before replacing the DB.
+		if api.IsWebAuthPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/v1/xray-upgrade" || strings.HasPrefix(r.URL.Path, "/v1/xray-upgrade/") {
 			e.xrayUpgradeHTTP(w, r)
 			return
@@ -162,8 +169,12 @@ func (e *Engine) Quarantined(ctx context.Context) (bool, error) {
 	return op != nil && (op.State == "failed" || op.State == "interrupted" || op.State == "applying" || op.State == "launching"), nil
 }
 
-func (e *Engine) MaintenanceServer(version string, webSettings any) *http.Server {
+func (e *Engine) MaintenanceServer(version string, webSettings any, auth http.Handler) *http.Server {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if api.IsWebAuthPath(r.URL.Path) {
+			auth.ServeHTTP(w, r)
+			return
+		}
 		if r.Method == "GET" && r.URL.Path == "/v1/health" {
 			respond(w, 200, map[string]string{"status": "recovery_required", "version": version})
 			return

@@ -308,3 +308,23 @@ func TestPathDiscoveryDoesNotGateIndependentMaintenance(t *testing.T) {
 		t.Fatal("dependent operation reached handler")
 	}
 }
+
+func TestAuthDoesNotRequireWorkingXrayServicePaths(t *testing.T) {
+	resolves := 0
+	h := Guard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }), Installation{}, func(context.Context) (Installation, error) {
+		resolves++
+		return Installation{}, errors.New("fixture discovery unavailable")
+	}, nil)
+	for _, path := range []string{"status", "reset", "initialization", "initialize", "login", "validate", "logout"} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("POST", "/v1/web/auth/"+path, nil))
+		if r.Code != 204 || resolves != 0 {
+			t.Fatal("auth depends on Xray discovery")
+		}
+	}
+	r := httptest.NewRecorder()
+	h.ServeHTTP(r, httptest.NewRequest("POST", "/v1/web/auth/reset/extra", nil))
+	if r.Code != 409 || resolves != 1 {
+		t.Fatal("unknown path bypassed discovery gate")
+	}
+}

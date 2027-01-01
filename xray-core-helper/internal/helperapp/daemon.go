@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"home-router/xray-core-helper/internal/bootstrap"
+	"home-router/xray-core-helper/internal/httpapi"
 	"home-router/xray-core-helper/internal/loggingservice"
 	"home-router/xray-core-helper/internal/scheduler"
 	"home-router/xray-core-helper/internal/selfupdate"
 	"home-router/xray-core-helper/internal/webapp"
+	"home-router/xray-core-helper/internal/webauth"
 )
 
 // Run starts the normal helper daemon. Setup-required and recovery modes keep
@@ -277,7 +279,17 @@ func serveUpdateRecovery(configPath, version string, e *selfupdate.Engine) error
 	if err = web.Prepare(context.Background(), false); err != nil {
 		return err
 	}
-	server := e.MaintenanceServer(version, webSettingsResponse(cfg.Web, enabled))
+	// A partial installation may leave the main DB unusable. Report auth
+	// unavailable while retaining the existing local installation-recovery API.
+	var authService httpapi.WebAuthService
+	auth, authErr := webauth.Open(context.Background(), cfg.Storage.Database)
+	if authErr != nil {
+		log.Printf("web authentication unavailable during update recovery")
+	} else {
+		authService = auth
+		defer auth.Close()
+	}
+	server := e.MaintenanceServer(version, webSettingsResponse(cfg.Web, enabled), httpapi.NewWebAuthHandler(authService))
 	life := systemRuntimeLifecycle()
 	listener, err := life.listen(cfg.Server.Socket, cfg.Server.SocketGroup)
 	if err != nil {

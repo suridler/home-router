@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -251,5 +253,162 @@ func TestCoreUpgradeInterruptedWorkerBecomesRecoverable(t *testing.T) {
 	state, err := env.e.XrayUpgradeStatus(context.Background())
 	if err != nil || state.State != "failed" || state.Error != "xray_upgrade_interrupted" || !state.BackupReady {
 		t.Fatalf("%+v %v", state, err)
+	}
+}
+
+func TestCoreUpgradeCancellationTransitions(t *testing.T) {
+	for _, tt := range []struct {
+		state                    string
+		changed, backup, allowed bool
+	}{
+		{"failed", false, false, true}, {"failed", false, true, true},
+		{"failed", true, true, false}, {"running", false, false, false},
+		{"launching", false, false, false}, {"succeeded", false, false, false},
+		{"rolled_back", true, true, false}, {"cancelled", false, false, false},
+	} {
+		t.Run(fmt.Sprintf("%s/changed=%t/backup=%t", tt.state, tt.changed, tt.backup), func(t *testing.T) {
+			env, s, _ := coreUpgradeFixture(t)
+			s.State, s.Changed, s.BackupReady = tt.state, tt.changed, tt.backup
+			s.Error = "xray_download_failed"
+			env.e.saveXrayUpgrade(s)
+			action := ID()
+			op, err := env.e.RequestXrayUpgrade(context.Background(), "cancel", Request{OperationID: s.ID, ActionID: action})
+			if !tt.allowed {
+				if err == nil {
+					t.Fatal("illegal cancellation accepted")
+				}
+				return
+			}
+			if err != nil || op.State != "cancelled" || op.Error != s.Error {
+				t.Fatalf("%+v %v", op, err)
+			}
+			again, err := env.e.RequestXrayUpgrade(context.Background(), "cancel", Request{OperationID: s.ID, ActionID: action})
+			if err != nil || again.State != "cancelled" {
+				t.Fatalf("idempotency: %+v %v", again, err)
+			}
+			if len(env.runner.calls) != 0 {
+				t.Fatal("cancel ran host commands", env.runner.calls)
+			}
+			if raw, _ := os.ReadFile(s.Binary); string(raw) != "original binary" {
+				t.Fatal("binary changed")
+			}
+		})
+	}
+}
+
+func TestCoreUpgradeCancelDoesNotRequireValidSettings(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	s.State = "failed"
+	env.e.saveXrayUpgrade(s)
+	os.WriteFile(env.fs.Path(env.e.ConfigPath), []byte("invalid = ["), 0600)
+	response := httptest.NewRecorder()
+	handler := env.e.Wrap(http.NotFoundHandler())
+	handler.ServeHTTP(response, httptest.NewRequest("POST", "/v1/xray-upgrade/cancel", strings.NewReader(`{"operationId":"`+s.ID+`","actionId":"`+ID()+`"}`)))
+	if response.Code != 200 {
+		t.Fatal(response.Code, response.Body.String())
+	}
+	if state, _ := env.e.xrayUpgradeState(); state.State != "cancelled" {
+		t.Fatal(state)
+	}
+}
+
+func TestCoreUpgradeRetryFailedRollbackRestoresOldBinary(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	env.runner.failWith = "restart xray.service"
+	env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID)
+	failed, _ := env.e.xrayUpgradeState()
+	failed.Action = "rollback"
+	failed.ActionID = ID()
+	failed.State = "launching"
+	env.e.saveXrayUpgrade(failed)
+	if err := env.e.RunXrayUpgrade(context.Background(), failed.ID, failed.ActionID); err == nil {
+		t.Fatal("expected restart failure")
+	}
+	action := ID()
+	retry, err := env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: action})
+	if err != nil || retry.Action != "rollback" {
+		t.Fatalf("%+v %v", retry, err)
+	}
+	if _, err = env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: action}); err != nil {
+		t.Fatal("retry idempotency", err)
+	}
+	env.runner.failWith = ""
+	if err = env.e.RunXrayUpgrade(context.Background(), retry.ID, retry.ActionID); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(s.Binary); string(raw) != "original binary" {
+		t.Fatal("retry installed rejected candidate")
+	}
+	if state, _ := env.e.xrayUpgradeState(); state.State != "rolled_back" {
+		t.Fatal(state)
+	}
+}
+
+func TestCoreUpgradeValidationDiagnosticIsPublicAndSafe(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	env.e.XrayDownload = func(_ context.Context, _ string, path string) (string, error) {
+		os.WriteFile(path, []byte("#!/bin/sh\necho 'failed to build routing config > failed to load GeoIP > list not found: private-list' >&2\nexit 23\n"), 0755)
+		return fileHash(path)
+	}
+	if err := env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID); err == nil {
+		t.Fatal("accepted invalid config")
+	}
+	failed, _ := env.e.xrayUpgradeState()
+	raw, _ := json.Marshal(failed.Public())
+	if !strings.Contains(string(raw), "failed to load geoip") || strings.Contains(string(raw), "private-list") {
+		t.Fatal(string(raw))
+	}
+	if failed.Error != "xray_config_validation_failed" {
+		t.Fatal(failed.Error)
+	}
+}
+
+func TestCoreUpgradeWorkerWaitsForRequestHandoff(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	release, err := Lock(filepath.Join(env.e.Store.Root, "operation.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model systemd starting the worker before the request releases its lock.
+	done := make(chan error, 1)
+	go func() { done <- env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID) }()
+	select {
+	case err := <-done:
+		release()
+		t.Fatalf("worker did not wait for request: %v", err)
+	case <-time.After(75 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker never resumed after request released lock")
+	}
+	if state, _ := env.e.xrayUpgradeState(); state.State != "succeeded" {
+		t.Fatal(state)
+	}
+}
+
+func TestCoreUpgradeApplyAllowedAfterTerminalStates(t *testing.T) {
+	for _, state := range []string{"failed", "cancelled", "succeeded", "rolled_back"} {
+		t.Run(state, func(t *testing.T) {
+			env, s, _ := coreUpgradeFixture(t)
+			s.State = state
+			env.e.saveXrayUpgrade(s)
+			// Stop at installation discovery; never query a network release source.
+			discovery := errors.New("fixture discovery boundary")
+			env.e.XrayInstallation = func(context.Context) (xrayservice.Installation, error) { return xrayservice.Installation{}, discovery }
+			_, err := env.e.RequestXrayUpgrade(context.Background(), "apply", Request{ActionID: ID()})
+			if state == "failed" {
+				if !errors.Is(err, ErrBusy) {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, discovery) {
+				t.Fatalf("terminal state blocked a new attempt: %v", err)
+			}
+		})
 	}
 }
