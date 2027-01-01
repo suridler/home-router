@@ -412,3 +412,135 @@ func TestCoreUpgradeApplyAllowedAfterTerminalStates(t *testing.T) {
 		})
 	}
 }
+
+func TestCoreRetryReusesCandidateAndRevalidatesFixedConfig(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	downloads := 0
+	env.e.XrayDownload = func(_ context.Context, _ string, path string) (string, error) {
+		downloads++
+		script := "#!/bin/sh\nread value < \"$4\"\nif [ \"$value\" = fixed ]; then exit 0; fi\necho 'invalid field' >&2\nexit 23\n"
+		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+			return "", err
+		}
+		return fileHash(path)
+	}
+	if err := env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+	failed, _ := env.e.xrayUpgradeState()
+	if failed.Changed || failed.Diagnostic == "" {
+		t.Fatal(failed)
+	}
+	if !strings.Contains(strings.Join(failed.Events, "\n"), "invalid field") {
+		t.Fatal("journal lost Xray diagnostic")
+	}
+	if err := os.WriteFile(s.Config, []byte("fixed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.e.RunXrayUpgrade(context.Background(), s.ID, next.ActionID); err != nil {
+		t.Fatal(err)
+	}
+	if downloads != 1 {
+		t.Fatalf("retry downloaded candidate %d times", downloads)
+	}
+	done, _ := env.e.xrayUpgradeState()
+	if done.State != "succeeded" {
+		t.Fatal(done)
+	}
+}
+
+func TestCoreRestartRetryDoesNotNeedOrReplaceCandidate(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	env.runner.failWith = "restart xray.service"
+	if err := env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID); err == nil {
+		t.Fatal("restart failure ignored")
+	}
+	before, err := os.Stat(s.Binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(env.e.xrayUpgradeDir(s), "candidate"))
+	env.e.XrayDownload = func(context.Context, string, string) (string, error) {
+		t.Fatal("restart retry downloaded binary")
+		return "", nil
+	}
+	env.runner.failWith = ""
+	next, err := env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.e.RunXrayUpgrade(context.Background(), s.ID, next.ActionID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(s.Binary)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatal("restart retry replaced installed file", err)
+	}
+}
+
+func TestCoreRetryRejectsDriftInsteadOfOverwritingAnotherBinary(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	env.runner.failWith = "restart xray.service"
+	env.e.RunXrayUpgrade(context.Background(), s.ID, s.ActionID)
+	if err := os.WriteFile(s.Binary, []byte("operator binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	env.runner.failWith = ""
+	next, err := env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.e.RunXrayUpgrade(context.Background(), s.ID, next.ActionID); err == nil || err.Error() != "xray_binary_changed" {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(s.Binary)
+	if string(raw) != "operator binary" {
+		t.Fatal("operator binary overwritten")
+	}
+	failed, _ := env.e.xrayUpgradeState()
+	if !failed.BackupReady || !failed.Changed {
+		t.Fatal("rollback evidence lost")
+	}
+}
+
+func TestCoreInterruptedReplacementRevalidatesBeforeCopy(t *testing.T) {
+	env, s, _ := coreUpgradeFixture(t)
+	dir := env.e.xrayUpgradeDir(s)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(dir, "candidate")
+	if err := os.WriteFile(candidate, []byte("#!/bin/sh\necho 'invalid field' >&2\nexit 23\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s.CandidateHash, _ = fileHash(candidate)
+	s.BackupHash, _ = fileHash(s.Binary)
+	if err := replaceXrayBinary(s.Binary, filepath.Join(dir, "previous"), s.BackupHash); err != nil {
+		t.Fatal(err)
+	}
+	// The crash happened after persisting Changed but before replacing the file.
+	s.Changed = true
+	s.BackupReady = true
+	s.State = "failed"
+	s.Stage = "replace_binary"
+	env.e.saveXrayUpgrade(s)
+	next, err := env.e.RequestXrayUpgrade(context.Background(), "retry", Request{OperationID: s.ID, ActionID: ID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.e.RunXrayUpgrade(context.Background(), s.ID, next.ActionID); err == nil || err.Error() != "xray_config_validation_failed" {
+		t.Fatal(err)
+	}
+	hash, _ := fileHash(s.Binary)
+	if hash != s.BackupHash {
+		t.Fatal("installed candidate without validation")
+	}
+	failed, _ := env.e.xrayUpgradeState()
+	if failed.Diagnostic == "" {
+		t.Fatal("validation reason lost")
+	}
+}

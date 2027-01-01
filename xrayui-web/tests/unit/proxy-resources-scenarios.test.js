@@ -325,6 +325,7 @@ test('U6 failed or interrupted update recovery never unlocks ordinary proxy muta
         id: OPERATION_ID,
         state,
         targetVersion: 'helper-v0.2.0',
+        canRetry: true, canRollback: true, blocksMutations: true,
         snapshotReady: true,
         attempts: []
       }

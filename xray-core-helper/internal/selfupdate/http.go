@@ -81,7 +81,7 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 				respond(w, 200, out)
 				return
 			}
-			if r.URL.Path != "/v1/update/prepare" && r.URL.Path != "/v1/update/apply" && r.URL.Path != "/v1/update/retry" && r.URL.Path != "/v1/update/rollback" {
+			if r.URL.Path != "/v1/update/prepare" && r.URL.Path != "/v1/update/apply" && r.URL.Path != "/v1/update/retry" && r.URL.Path != "/v1/update/rollback" && r.URL.Path != "/v1/update/verify" && r.URL.Path != "/v1/update/cancel" {
 				respondError(w, 404, "not_found", "endpoint not found")
 				return
 			}
@@ -125,7 +125,7 @@ func (e *Engine) Wrap(next http.Handler) http.Handler {
 				respondError(w, 503, "update_state_unavailable", "installation journal unavailable")
 				return
 			}
-			if op != nil && op.State != "prepared" && !terminal(op.State) {
+			if op.blocksMutations() {
 				respondError(w, 409, "update_pending", "installation or recovery pending; inspect update status")
 				return
 			}
@@ -166,7 +166,7 @@ func (e *Engine) Quarantined(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return op != nil && (op.State == "failed" || op.State == "interrupted" || op.State == "applying" || op.State == "launching"), nil
+	return op.blocksMutations() && !op.CanCancel() && (op.State == "failed" || op.State == "interrupted" || op.State == "applying" || op.State == "launching"), nil
 }
 
 func (e *Engine) MaintenanceServer(version string, webSettings any, auth http.Handler) *http.Server {

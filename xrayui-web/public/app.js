@@ -11,7 +11,7 @@ document.addEventListener('alpine:init', () => {
     coreUpdate: null, coreUpdateCheck: null, coreUpdateBusy: false, coreUpdateError: '', coreUpdateReadError: '', coreUpdateLoading: false, coreAction: null,
     helperUpdate: null, updateCheck: null, updateLoading: false, updateChecking: false, updateActionBusy: false,
     updateMessage: '', updateError: '', updateReadError: '', updateTargetVersion: '', updatePolling: false,
-    updateInitialCheckStarted: false, updatePollTimer: null, updateUncertain: false,
+    updateInitialCheckStarted: false, updatePollTimer: null,
     get updateInfo() { return this.helperUpdate; },
     set updateInfo(value) { this.helperUpdate = value; },
     get updateStatus() { return this.helperUpdate; },
@@ -747,28 +747,14 @@ document.addEventListener('alpine:init', () => {
       if (action === 'down' && rule.index === this.status?.routing?.rules?.length) return 'Правило уже последнее';
       return `${action[0].toUpperCase()}${action.slice(1)} rule`;
     },
-    updateStorage() {
-      try { return typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null; }
-      catch (_) { return null; }
-    },
-    updateStorageRead(key) {
-      try { return this.updateStorage()?.getItem(key) || ''; } catch (_) { return ''; }
-    },
-    updateStorageWrite(key, value) {
-      try {
-        const storage = this.updateStorage();
-        if (!storage) return;
-        if (value) storage.setItem(key, value); else storage.removeItem(key);
-      } catch (_) { /* sessionStorage may be disabled or full */ }
-    },
     updateOperation() { return this.helperUpdate?.operation || null; },
     updateState() { return this.updateOperation()?.state || ''; },
-    updateTerminal(state = this.updateState()) { return state === 'succeeded' || state === 'rolled_back'; },
+    updateTerminal(state = this.updateState()) { return ['succeeded', 'rolled_back', 'cancelled'].includes(state); },
     updateIsActive(state = this.updateState()) { return ['preparing', 'launching', 'applying', 'verifying'].includes(state); },
     updateIsRecoverable(state = this.updateState()) { return state === 'failed' || state === 'interrupted'; },
     updateBlocksMutations() {
       const operation = this.updateOperation();
-      return Boolean(operation) && operation.state !== 'prepared' && !this.updateTerminal(operation.state);
+      return Boolean(operation && operation.blocksMutations !== false);
     },
     updateControlsEnabled() { return this.helperUpdate?.controlEnabled === true; },
     canPrepareUpdate(version = this.updateCheck?.latestVersion) {
@@ -781,10 +767,17 @@ document.addEventListener('alpine:init', () => {
       return Boolean(this.updateControlsEnabled() && !this.updateActionBusy && this.updateState() === 'prepared' && this.updateOperation()?.id);
     },
     canRetryUpdate() {
-      return Boolean(this.updateControlsEnabled() && !this.updateActionBusy && this.updateIsRecoverable() && this.updateOperation()?.id);
+      return Boolean(this.updateControlsEnabled() && !this.updateActionBusy && this.updateOperation()?.canRetry === true && this.updateOperation()?.id);
     },
     canRollbackUpdate() {
-      return Boolean(this.canRetryUpdate() && this.updateOperation()?.snapshotReady === true);
+      return Boolean(this.canRetryUpdate() && this.updateOperation()?.canRollback === true);
+    },
+    canCancelUpdate() { return Boolean(this.updateControlsEnabled() && !this.updateActionBusy && this.updateOperation()?.canCancel === true); },
+    updateRetryLabel() { return ({ verify: 'Повторить проверку запуска', rollback: 'Повторить откат' })[this.updateOperation()?.retryAction] || 'Повторить установку'; },
+    async cancelUpdate() {
+      const operation = this.updateOperation();
+      if (!this.canCancelUpdate() || !window.confirm('Отменить попытку? Установленные файлы и данные сохранятся.')) return null;
+      return this.runUpdateMutation('cancel', operation);
     },
     updatePrimaryButtonVisible() { return this.canApplyPreparedUpdate() || this.canPrepareUpdate(); },
     updatePrimaryButtonLabel() {
@@ -815,7 +808,8 @@ document.addEventListener('alpine:init', () => {
         failed: 'Ошибка установки',
         interrupted: 'Установка прервана',
         succeeded: 'Обновление завершено',
-        rolled_back: 'Откат выполнен'
+        rolled_back: 'Откат выполнен',
+        cancelled: 'Попытка отменена'
       };
       if (state) return labels[state] || state;
       if (!this.updateCheck) return 'Не проверено';
@@ -840,9 +834,11 @@ document.addEventListener('alpine:init', () => {
     },
     updateRecoveryMessage() {
       if (!this.updateIsRecoverable()) return '';
-      return this.updateOperation()?.snapshotReady === true
-        ? 'Установка не завершена. Журнал операции сохранён: можно повторить выбранную версию или откатить предыдущий комплект.'
-        : 'Установка не завершена, снимок для отката не готов. Можно повторить установку выбранной версии; откат недоступен.';
+      if (this.updateOperation()?.canVerify) return 'Комплект установлен, проверка запуска не завершена. Можно повторить только проверку или откатить комплект.';
+      if (this.updateOperation()?.retryAction === 'rollback') return 'Откат не завершён. Повтор продолжит восстановление предыдущего комплекта.';
+      return this.updateOperation()?.canCancel
+        ? 'Попытку можно повторить или отменить без изменения установленных файлов.'
+        : 'Установка не завершена. Доступны повтор и откат при наличии готового снимка.';
     },
     newUpdateActionId() {
       const cryptoApi = (typeof window !== 'undefined' && window.crypto)
@@ -855,57 +851,15 @@ document.addEventListener('alpine:init', () => {
       }
       throw new Error('Secure random source is unavailable');
     },
-    reconcileUpdateStorage(operation) {
-      if (!operation?.id) {
-        for (const key of ['operationId', 'actionId', 'action', 'targetVersion', 'uncertain']) this.updateStorageWrite(`xrayui.update.${key}`, '');
-        this.updateUncertain = false;
-        return;
-      }
-      const storedOperation = this.updateStorageRead('xrayui.update.operationId');
-      if (storedOperation && storedOperation !== operation.id) {
-        for (const key of ['actionId', 'action', 'uncertain']) this.updateStorageWrite(`xrayui.update.${key}`, '');
-      }
-      this.updateStorageWrite('xrayui.update.operationId', operation.id);
-      if (operation.targetVersion) {
-        this.updateTargetVersion = operation.targetVersion;
-        this.updateStorageWrite('xrayui.update.targetVersion', operation.targetVersion);
-      }
-      const storedActionId = this.updateStorageRead('xrayui.update.actionId');
-      const attempted = (operation.attempts || []).some(attempt => attempt.id === storedActionId);
-      if (this.updateTerminal(operation.state)) {
-        for (const key of ['operationId', 'actionId', 'action', 'uncertain']) this.updateStorageWrite(`xrayui.update.${key}`, '');
-        this.updateUncertain = false;
-      } else if (this.updateIsRecoverable(operation.state)) {
-        for (const key of ['actionId', 'action', 'uncertain']) this.updateStorageWrite(`xrayui.update.${key}`, '');
-        this.updateUncertain = false;
-      } else {
-        this.updateUncertain = this.updateStorageRead('xrayui.update.uncertain') === '1' && !attempted;
-      }
-    },
-    ensureUpdateActionId(operation, action) {
-      const storedOperation = this.updateStorageRead('xrayui.update.operationId');
-      const storedAction = this.updateStorageRead('xrayui.update.action');
-      const storedActionId = this.updateStorageRead('xrayui.update.actionId');
-      const attempted = (operation.attempts || []).some(attempt => attempt.id === storedActionId);
-      if (storedOperation === operation.id && storedAction === action && storedActionId && !attempted) {
-        this.updateStorageWrite('xrayui.update.uncertain', '1');
-        return storedActionId;
-      }
-      const actionId = this.newUpdateActionId();
-      this.updateStorageWrite('xrayui.update.operationId', operation.id);
-      this.updateStorageWrite('xrayui.update.action', action);
-      this.updateStorageWrite('xrayui.update.actionId', actionId);
-      this.updateStorageWrite('xrayui.update.uncertain', '1');
-      return actionId;
-    },
     startUpdatePolling() {
       if (this.updatePollTimer !== null || typeof window === 'undefined' || typeof window.setInterval !== 'function') return;
       this.updatePollTimer = window.setInterval(() => { this.pollUpdateStatus(); }, 3000);
-      window.setInterval(() => { if (this.coreUpdateActive() || this.activeView === 'updates') this.loadCoreUpdate(); }, 3000);
     },
     async pollUpdateStatus() {
-      if (!this.updatePolling && !this.updateIsActive()) return null;
-      return this.loadUpdateStatus({ polling: true });
+      const reads = [];
+      if (this.updatePolling || this.updateIsActive() || this.updateReadError || this.activeView === 'updates') reads.push(this.loadUpdateStatus());
+      if (this.coreUpdateActive() || this.coreUpdateReadError || this.activeView === 'updates') reads.push(this.loadCoreUpdate());
+      return Promise.all(reads);
     },
     async loadUpdateStatus(options = {}) {
       if (this.updateLoading) return this.helperUpdate;
@@ -914,7 +868,6 @@ document.addEventListener('alpine:init', () => {
         const data = await this.api('/api/helper-update');
         this.helperUpdate = data || { controlEnabled: false, operation: null };
         this.updateReadError = '';
-        this.reconcileUpdateStorage(this.helperUpdate.operation);
         if (this.updateIsActive()) {
           this.updatePolling = true;
           this.startUpdatePolling();
@@ -924,11 +877,11 @@ document.addEventListener('alpine:init', () => {
           this.updateMessage = this.updateRecoveryMessage();
         } else if (this.updateTerminal()) {
           this.updatePolling = false;
-          this.updateMessage = this.updateState() === 'rolled_back'
+          this.updateMessage = this.updateState() === 'cancelled' ? 'Попытка отменена. Установленные файлы не менялись.' : this.updateState() === 'rolled_back'
             ? `Откат завершён. Установлена версия ${this.updateCurrentVersion()}.`
             : `Обновление завершено. Установлена версия ${this.updateCurrentVersion()}.`;
         } else if (this.updateState() === 'prepared') {
-          this.updatePolling = Boolean(this.updateUncertain);
+          this.updatePolling = false;
           this.updateMessage = `Подготовлена версия ${this.updateOperation()?.targetVersion || ''}. Проверьте точную версию и подтвердите установку.`;
         } else {
           this.updatePolling = false;
@@ -936,18 +889,8 @@ document.addEventListener('alpine:init', () => {
         return this.helperUpdate;
       } catch (error) {
         this.updateReadError = error.message || 'Не удалось прочитать состояние обновления.';
-        // The journal is authoritative. A persisted operation means the page was
-        // reloaded while helper/web were restarting, so keep reading status and
-        // never replay the saved mutation automatically.
-        const storedOperation = this.updateStorageRead('xrayui.update.operationId');
-        const storedAction = this.updateStorageRead('xrayui.update.actionId');
-        if (storedOperation || storedAction) {
-          this.updatePolling = true;
-          this.updateUncertain = this.updateStorageRead('xrayui.update.uncertain') === '1';
-          this.updateTargetVersion = this.updateStorageRead('xrayui.update.targetVersion') || this.updateTargetVersion;
-        } else if (this.updateIsActive()) {
-          this.updatePolling = true;
-        }
+        // A missing response only retries reads, including after a page reload.
+        this.updatePolling = true;
         return this.helperUpdate;
       } finally {
         this.updateLoading = false;
@@ -955,11 +898,12 @@ document.addEventListener('alpine:init', () => {
     },
     coreUpdateActive() { return ['launching', 'running'].includes(this.coreUpdate?.operation?.state); },
     coreUpdateCanCancel() { return this.coreUpdateFailed() && this.coreUpdate?.operation?.canCancel === true; },
+    coreUpdateRetryLabel() { return ({ rollback: 'Повторить откат / запуск', restart: 'Повторить запуск Xray' })[this.coreUpdate?.operation?.retryAction] || 'Повторить обновление Xray'; },
     coreUpdateFailed() { return this.coreUpdate?.operation?.state === 'failed'; },
     coreUpdateStage() {
       const op = this.coreUpdate?.operation;
       if (!op) return 'Обновление ещё не запускалось';
-      const labels = { launching: 'Запуск операции', download: 'Скачивание и проверка контрольной суммы', stop_helper: 'Подготовка к замене', validate: 'Проверка конфига новым Xray', backup: 'Сохранение предыдущего бинарника', replace_binary: 'Замена бинарника', restore_binary: 'Восстановление предыдущего бинарника', restart_xray: 'Перезапуск Xray', completed: 'Завершено' };
+      const labels = { launching: 'Запуск операции', download: 'Скачивание и проверка контрольной суммы', stop_helper: 'Подготовка к замене', validate: 'Проверка конфига новым Xray', backup: 'Сохранение предыдущего бинарника', replace_binary: 'Замена бинарника', restore_binary: 'Восстановление предыдущего бинарника', restart_xray: 'Перезапуск Xray', verify_xray: 'Проверка службы Xray', completed: 'Завершено' };
       if (op.state === 'succeeded') return 'Xray обновлён';
       if (op.state === 'cancelled') return 'Неудачная попытка отменена';
       if (op.state === 'rolled_back') return 'Предыдущий бинарник восстановлен';
@@ -989,7 +933,7 @@ document.addEventListener('alpine:init', () => {
     async runCoreUpdate(action) {
       if (this.coreUpdateBusy || this.coreUpdateActive() || !this.coreUpdate?.controlEnabled) return;
       if (this.coreAction && this.coreAction.action !== action) { this.coreUpdateError = 'Сначала получите результат предыдущей команды обновления.'; return; }
-      const messages = { apply: 'Обновить Xray до последней стабильной версии? Xray будет перезапущен, соединения могут прерваться. Конфиг и геобазы сохраняются.', retry: this.coreUpdate?.operation?.action === 'rollback' ? 'Повторить восстановление предыдущего бинарника и запуск Xray?' : 'Повторить обновление и запуск выбранной версии Xray?', cancel: 'Завершить неудачную попытку обновления? Бинарник Xray не менялся. Журнал ошибки сохранится.', rollback: 'Восстановить предыдущий бинарник и перезапустить Xray? Конфиг и геобазы сохраняются.' };
+      const messages = { apply: 'Обновить Xray до последней стабильной версии? Xray будет перезапущен, соединения могут прерваться. Конфиг и геобазы сохраняются.', retry: `${this.coreUpdateRetryLabel()}? Проверенный кандидат будет использован повторно; установленный бинарник не заменяется без необходимости.`, cancel: 'Завершить неудачную попытку обновления? Бинарник Xray не менялся. Журнал ошибки сохранится.', rollback: 'Восстановить предыдущий бинарник и перезапустить Xray? Конфиг и геобазы сохраняются.' };
       if (!window.confirm(messages[action])) return;
       this.coreUpdateBusy = true; this.coreUpdateError = '';
       const currentOperationId = this.coreUpdate?.operation?.id;
@@ -1050,12 +994,6 @@ document.addEventListener('alpine:init', () => {
         if (!prepared?.id) throw new Error('helper did not return a prepared operation');
         this.helperUpdate = { ...(this.helperUpdate || {}), operation: prepared };
         this.updateTargetVersion = prepared.targetVersion || version;
-        this.updateStorageWrite('xrayui.update.operationId', prepared.id);
-        this.updateStorageWrite('xrayui.update.targetVersion', this.updateTargetVersion);
-        this.updateStorageWrite('xrayui.update.actionId', '');
-        this.updateStorageWrite('xrayui.update.action', '');
-        this.updateStorageWrite('xrayui.update.uncertain', '');
-        this.updateUncertain = false;
         this.updatePolling = false;
         this.updateMessage = `Версия ${this.updateTargetVersion} подготовлена. Проверьте точную версию и подтвердите установку.`;
         return prepared;
@@ -1073,7 +1011,7 @@ document.addEventListener('alpine:init', () => {
       if (!operation?.id || !this.updateControlsEnabled() || this.updateActionBusy) return null;
       this.startUpdatePolling();
       let actionId;
-      try { actionId = this.ensureUpdateActionId(operation, action); }
+      try { actionId = this.newUpdateActionId(); }
       catch (error) { this.updateError = error.message; return null; }
       this.updateActionBusy = true;
       this.pendingAction = `helper-update-${action}`;
@@ -1081,6 +1019,8 @@ document.addEventListener('alpine:init', () => {
       this.updatePolling = true;
       this.updateMessage = action === 'rollback'
         ? `Запущен откат предыдущего комплекта…`
+        : action === 'cancel' ? 'Отмена попытки…'
+        : action === 'retry' ? `${this.updateRetryLabel()}…`
         : `Запущена установка версии ${operation.targetVersion}…`;
       try {
         const data = await this.api(`/api/helper-update/${action}`, {
@@ -1091,13 +1031,12 @@ document.addEventListener('alpine:init', () => {
         if (next?.id) {
           this.helperUpdate = { ...(this.helperUpdate || {}), operation: next };
           this.updateTargetVersion = next.targetVersion || operation.targetVersion || this.updateTargetVersion;
-          this.reconcileUpdateStorage(next);
           if (this.updateIsActive(next.state)) {
             this.updatePolling = true;
             this.updateMessage = 'Установка запущена. Helper и панель могут кратковременно отключиться; статус будет проверяться каждые 3 секунды без автоматического повтора команды.';
           } else if (this.updateTerminal(next.state)) {
             this.updatePolling = false;
-            this.updateMessage = next.state === 'rolled_back'
+            this.updateMessage = next.state === 'cancelled' ? 'Попытка отменена. Установленные файлы не менялись.' : next.state === 'rolled_back'
               ? `Откат завершён. Установлена версия ${this.updateCurrentVersion()}.`
               : `Обновление завершено. Установлена версия ${this.updateCurrentVersion()}.`;
           } else if (this.updateIsRecoverable(next.state)) {
@@ -1125,7 +1064,7 @@ document.addEventListener('alpine:init', () => {
     async retryUpdate() {
       const operation = this.updateOperation();
       if (!this.canRetryUpdate() || !operation) return null;
-      if (!window.confirm(`Повторить установку версии ${operation.targetVersion} на сохранённый кандидат операции? Автоматического повтора не будет.`)) return null;
+      if (!window.confirm(`${this.updateRetryLabel()} для ${operation.targetVersion}? Проверка запуска может перезапустить helper и панель; повтор проверки не переустанавливает файлы.`)) return null;
       return this.runUpdateMutation('retry', operation);
     },
     async rollbackUpdate() {

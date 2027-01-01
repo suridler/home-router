@@ -71,9 +71,9 @@
           <div class="actions">
             <button class="secondary" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy || coreUpdateActive()" @click="checkCoreUpdate()">Проверить версию Xray</button>
             <button class="primary" x-show="coreUpdateCheck?.updateAvailable &amp;&amp; !coreUpdateFailed()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy || coreUpdateActive()" @click="runCoreUpdate('apply')">Обновить Xray</button>
-            <button class="secondary" x-show="coreUpdateFailed()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('retry')" x-text="coreUpdate?.operation?.action === 'rollback' ? 'Повторить откат / запуск' : 'Повторить обновление / запуск'"></button>
+            <button class="secondary" x-show="coreUpdate?.operation?.canRetry" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('retry')" x-text="coreUpdateRetryLabel()"></button>
             <button class="secondary" x-show="coreUpdateCanCancel()" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('cancel')">Отменить неудачную попытку</button>
-            <button class="danger" x-show="coreUpdateFailed() &amp;&amp; coreUpdate?.operation?.backupReady" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('rollback')">Вернуть предыдущий бинарник</button>
+            <button class="danger" x-show="coreUpdate?.operation?.canRollback" :disabled="!coreUpdate?.controlEnabled || coreUpdateBusy" @click="runCoreUpdate('rollback')">Вернуть предыдущий бинарник</button>
           </div>
           <p class="notice" x-show="coreUpdateActive()">Обновление выполняется в фоне. При замене бинарника helper кратковременно перезапускается; состояние операции сохраняется.</p>
           <details class="technical-details" x-show="coreUpdate?.operation"><summary>Журнал обновления Xray</summary><pre x-text="(coreUpdate?.operation?.events || []).join('\n')"></pre></details>
@@ -95,11 +95,11 @@
           <div class="actions">
             <button class="secondary" type="button" :disabled="!updateControlsEnabled() || updateChecking || updateActionBusy" @click="checkForUpdate()" x-text="updateChecking ? 'Проверка GitHub…' : 'Проверить обновления'"></button>
             <button class="primary" type="button" x-show="updatePrimaryButtonVisible()" :disabled="!updateControlsEnabled() || updateActionBusy" @click="updatePrimaryAction()" x-text="updatePrimaryButtonLabel()"></button>
-            <button class="secondary" type="button" x-show="canRetryUpdate()" :disabled="updateActionBusy" @click="retryUpdate()" x-text="updateActionBusy ? 'Выполняется…' : 'Повторить установку'"></button>
+            <button class="secondary" type="button" x-show="canRetryUpdate()" :disabled="updateActionBusy" @click="retryUpdate()" x-text="updateActionBusy ? 'Выполняется…' : updateRetryLabel()"></button>
+            <button class="secondary" type="button" x-show="canCancelUpdate()" :disabled="updateActionBusy" @click="cancelUpdate()">Отменить попытку</button>
             <button class="danger" type="button" x-show="canRollbackUpdate()" :disabled="updateActionBusy" @click="rollbackUpdate()" x-text="updateActionBusy ? 'Выполняется…' : 'Откатить предыдущий комплект'"></button>
           </div>
           <p class="notice" x-show="updateIsRecoverable()" x-text="updateRecoveryMessage()"></p>
-          <p class="notice notice--warning" x-show="updateIsRecoverable() &amp;&amp; updateOperation()?.snapshotReady !== true">Снимок для отката не готов; доступен только повтор установки выбранной версии.</p>
           <details class="technical-details" x-show="updateOperation()">
             <summary>Журнал операции обновления</summary>
             <p><span x-text="updateOperationDetail()"></span></p>

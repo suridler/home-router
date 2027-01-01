@@ -217,7 +217,9 @@ func (s *Store) LoadID(id string) (*Operation, error) {
 	}
 	return &op, nil
 }
-func terminal(state string) bool { return state == "succeeded" || state == "rolled_back" }
+func terminal(state string) bool {
+	return state == "succeeded" || state == "rolled_back" || state == "cancelled"
+}
 func (op *Operation) Set(stage string) {
 	op.Stage = stage
 	if len(op.Attempts) > 0 {
@@ -246,7 +248,7 @@ func (op *Operation) Finish(state string) {
 		a.FinishedAt = &now
 	}
 }
-func (op *Operation) Public() *Operation {
+func (op *Operation) Public() any {
 	if op == nil {
 		return nil
 	}
@@ -256,7 +258,15 @@ func (op *Operation) Public() *Operation {
 	v.InstallerDigest = ""
 	v.InstallationPathsDigest = ""
 	v.ConfigPath = ""
-	return &v
+	return struct {
+		*Operation
+		CanCancel       bool   `json:"canCancel"`
+		CanVerify       bool   `json:"canVerify"`
+		CanRetry        bool   `json:"canRetry"`
+		CanRollback     bool   `json:"canRollback"`
+		RetryAction     string `json:"retryAction,omitempty"`
+		BlocksMutations bool   `json:"blocksMutations"`
+	}{&v, op.CanCancel(), op.CanVerify(), op.recoverable(), op.recoverable() && op.SnapshotReady, op.RetryAction(), op.blocksMutations()}
 }
 func requiredID(id string) error {
 	if !validID.MatchString(id) {

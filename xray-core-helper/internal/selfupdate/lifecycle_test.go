@@ -403,7 +403,7 @@ func TestRunCorruptCandidateRejectedBeforeMutation(t *testing.T) {
 	if readLifecycleFile(t, env.fs.Path("/usr/local/bin/xray-core-helper")) != "old-helper\n" {
 		t.Fatal("corrupt candidate mutated an installed destination")
 	}
-	if len(env.runner.calls) != 1 || !strings.Contains(env.runner.calls[0], "systemctl stop xray-core-helper.service") {
+	if len(env.runner.calls) != 2 || !strings.Contains(env.runner.calls[0], "systemctl stop xray-core-helper.service") || !strings.Contains(env.runner.calls[1], "systemctl start xray-core-helper.service") {
 		t.Fatalf("unexpected work before candidate check: %v", env.runner.calls)
 	}
 }

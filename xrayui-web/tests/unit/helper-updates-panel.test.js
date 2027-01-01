@@ -62,7 +62,7 @@ test('update panel is standalone near the header and outside setup/recovery gati
   assert.ok(HTML_SOURCE.indexOf('helper-update-panel') < HTML_SOURCE.indexOf('x-show="setupMode"'));
   assert.ok(HTML_SOURCE.indexOf('helper-update-panel') < HTML_SOURCE.indexOf('activeView === \'status\''));
   assert.match(APP_SOURCE, /\/api\/helper-update/);
-  assert.match(APP_SOURCE, /window\.sessionStorage/);
+  assert.doesNotMatch(APP_SOURCE, /sessionStorage/);
   assert.match(APP_SOURCE, /randomUUID\(\)\.replaceAll\('-', ''\)/);
   assert.match(APP_SOURCE, /getRandomValues/);
   assert.match(APP_SOURCE, /setInterval\(\(\) => \{ this\.pollUpdateStatus\(\); \}, 3000\)/);
@@ -127,14 +127,14 @@ test('prepared operation applies the same operation after a later check without 
 test('pending update states block ordinary mutations while prepared permits them', () => {
   for (const state of ['preparing', 'launching', 'applying', 'verifying', 'failed', 'interrupted']) {
     const { app } = appFixture();
-    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state } };
+    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state, blocksMutations: !['prepared','succeeded','rolled_back','cancelled'].includes(state) } };
     assert.equal(app.updateBlocksMutations(), true, state);
     assert.equal(app.canMutate(), false, state);
     assert.match(app.mutationBlockedReason(), /обновление/);
   }
   for (const state of ['prepared', 'succeeded', 'rolled_back']) {
     const { app } = appFixture();
-    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state } };
+    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state, blocksMutations: !['prepared','succeeded','rolled_back','cancelled'].includes(state) } };
     assert.equal(app.updateBlocksMutations(), false, state);
     assert.equal(app.canMutate(), true, state);
   }
@@ -143,15 +143,17 @@ test('pending update states block ordinary mutations while prepared permits them
 test('failed or interrupted update exposes retry always and rollback only with a ready snapshot', () => {
   for (const state of ['failed', 'interrupted']) {
     const { app } = appFixture();
-    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state, targetVersion: 'helper-v0.2.0', snapshotReady: false } };
+    app.helperUpdate = { controlEnabled: true, operation: { id: OP, state, targetVersion: 'helper-v0.2.0', snapshotReady: false, canRetry: true, canCancel: true, canRollback: false, blocksMutations: true } };
     assert.equal(app.canRetryUpdate(), true, state);
     assert.equal(app.canRollbackUpdate(), false, state);
-    assert.match(app.updateRecoveryMessage(), /снимок/i);
+    assert.match(app.updateRecoveryMessage(), /отменить/i);
 
     app.helperUpdate.operation.snapshotReady = true;
+    app.helperUpdate.operation.canRollback = true;
+    app.helperUpdate.operation.canCancel = false;
     assert.equal(app.canRetryUpdate(), true, state);
     assert.equal(app.canRollbackUpdate(), true, state);
-    assert.match(app.updateRecoveryMessage(), /повторить|откатить/i);
+    assert.match(app.updateRecoveryMessage(), /повтор|откат/i);
   }
 });
 
@@ -181,8 +183,8 @@ test('a lost apply response performs only a status read and never automatically 
   assert.equal(calls.some(call => call.path === '/api/helper-update/prepare'), false);
   assert.equal(app.updatePolling, true);
   assert.match(app.updateError, /автоматически не повторяется/);
-  assert.match(storage.getItem('xrayui.update.actionId'), /^[a-f0-9]{32}$/);
-  assert.equal(storage.getItem('xrayui.update.operationId'), OP);
+  assert.equal(storage.getItem('xrayui.update.actionId'), null);
+  assert.equal(storage.getItem('xrayui.update.operationId'), null);
 });
 
 test('the three-second poll performs only GET status reads and does not check GitHub', async () => {
@@ -209,6 +211,7 @@ test('startup loads status once and performs at most one initial GitHub check', 
   const calls = [];
   app.api = async (requestPath, options = {}) => {
     calls.push({ path: requestPath, method: options.method });
+    if (requestPath === '/api/xray-upgrade') return { controlEnabled: true, operation: null };
     if (requestPath === '/api/helper-update') return { controlEnabled: true, currentVersion: 'helper-v0.1.0', currentCommit: 'abc', operation: null };
     if (requestPath === '/api/helper-update/check') return { currentVersion: 'helper-v0.1.0', latestVersion: 'helper-v0.2.0', updateAvailable: true, comparison: 'known' };
     throw new Error(`unexpected request ${requestPath}`);
@@ -236,13 +239,8 @@ test('startup loads status once and performs at most one initial GitHub check', 
   assert.equal(calls.length, before, 'no GitHub check or helper mutation during idle polling');
 });
 
-test('a page reload during helper/web restart keeps polling persisted operation IDs without replaying work', async () => {
-  const { app, storage } = appFixture();
-  storage.setItem('xrayui.update.operationId', OP);
-  storage.setItem('xrayui.update.actionId', ACTION);
-  storage.setItem('xrayui.update.action', 'apply');
-  storage.setItem('xrayui.update.targetVersion', 'helper-v0.2.0');
-  storage.setItem('xrayui.update.uncertain', '1');
+test('a page reload during helper restart retries status without browser recovery state or replaying work', async () => {
+  const { app } = appFixture({ storage: null });
   const calls = [];
   app.api = async (requestPath, options = {}) => {
     calls.push({ path: requestPath, method: options.method });
@@ -252,7 +250,7 @@ test('a page reload during helper/web restart keeps polling persisted operation 
   await app.loadUpdateStatus();
   assert.match(app.updateReadError, /restarting/);
   assert.equal(app.updatePolling, true);
-  assert.equal(app.updateUncertain, true);
+  assert.equal(app.updateUncertain, undefined);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, '/api/helper-update');
   assert.equal(calls.some(call => call.method === 'POST'), false);
@@ -265,14 +263,25 @@ test('action IDs use 32 lowercase hexadecimal characters from crypto', () => {
   assert.notEqual(app.newUpdateActionId(), actionId);
 });
 
-test('sessionStorage failure is safely ignored and never blocks the panel', () => {
-  const throwing = {
-    getItem() { throw new Error('blocked'); },
-    setItem() { throw new Error('blocked'); },
-    removeItem() { throw new Error('blocked'); }
+test('recovery buttons and retry label follow helper capabilities', async () => {
+  const { app } = appFixture();
+  app.helperUpdate = { controlEnabled: true, operation: { id: OP, state: 'failed', canRetry: true, canVerify: true, canRollback: true, canCancel: false, retryAction: 'verify', blocksMutations: true } };
+  assert.match(app.updateRetryLabel(), /проверку/);
+  assert.match(app.updateRecoveryMessage(), /не завершена/);
+  assert.equal(app.canCancelUpdate(), false);
+  app.helperUpdate.operation.retryAction = 'rollback';
+  assert.match(app.updateRetryLabel(), /откат/);
+  app.helperUpdate.operation = { id: OP, state: 'failed', canRetry: false, canCancel: true, canRollback: false, blocksMutations: true };
+  assert.equal(app.canRetryUpdate(), false);
+  assert.equal(app.canCancelUpdate(), true);
+  const calls = [];
+  app.api = async (path, options) => {
+    calls.push({path, body: JSON.parse(options.body)});
+    return { operation: { id: OP, state: 'cancelled', blocksMutations: false, attempts: [] } };
   };
-  const { app } = appFixture({ storage: throwing });
-  assert.equal(app.updateStorageRead('xrayui.update.operationId'), '');
-  assert.doesNotThrow(() => app.updateStorageWrite('xrayui.update.operationId', OP));
-  assert.doesNotThrow(() => app.reconcileUpdateStorage({ id: OP, state: 'prepared', targetVersion: 'helper-v0.2.0', attempts: [] }));
+  await app.cancelUpdate();
+  assert.equal(calls[0].path, '/api/helper-update/cancel');
+  assert.equal(calls[0].body.operationId, OP);
+  assert.equal(app.canMutate(), true);
+  assert.match(app.updateMessage, /отменена/);
 });

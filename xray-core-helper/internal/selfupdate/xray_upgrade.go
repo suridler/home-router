@@ -49,7 +49,17 @@ func (s *XrayUpgrade) Public() any {
 	if s == nil {
 		return nil
 	}
-	return map[string]any{"id": s.ID, "actionId": s.ActionID, "action": s.Action, "version": s.Version, "previousVersion": s.PreviousVersion, "state": s.State, "stage": s.Stage, "error": s.Error, "diagnostic": s.Diagnostic, "canCancel": s.State == "failed" && !s.Changed, "backupReady": s.BackupReady, "changed": s.Changed, "updatedAt": s.UpdatedAt, "events": s.Events}
+	return map[string]any{"id": s.ID, "actionId": s.ActionID, "action": s.Action, "version": s.Version, "previousVersion": s.PreviousVersion, "state": s.State, "stage": s.Stage, "error": s.Error, "diagnostic": s.Diagnostic, "canCancel": s.State == "failed" && !s.Changed, "canRetry": s.State == "failed", "canRollback": s.State == "failed" && s.BackupReady, "retryAction": s.retryAction(), "backupReady": s.BackupReady, "changed": s.Changed, "updatedAt": s.UpdatedAt, "events": s.Events}
+}
+
+func (s *XrayUpgrade) retryAction() string {
+	if s.Action == "rollback" {
+		return "rollback"
+	}
+	if s.Changed {
+		return "restart"
+	}
+	return "retry"
 }
 func (e *Engine) xrayUpgradeState() (*XrayUpgrade, error) {
 	var s XrayUpgrade
@@ -192,6 +202,9 @@ func (e *Engine) RequestXrayUpgrade(ctx context.Context, action string, input Re
 		return nil, err
 	}
 	if old != nil && old.ActionID == input.ActionID {
+		if action != "apply" && input.OperationID != old.ID {
+			return nil, ErrBusy
+		}
 		if old.Action != action && !(action == "retry" && old.Action == "rollback") {
 			return nil, errors.New("action_id_conflict")
 		}
@@ -219,8 +232,12 @@ func (e *Engine) RequestXrayUpgrade(ctx context.Context, action string, input Re
 	if install != nil && !terminal(install.State) {
 		return nil, ErrBusy
 	}
-	if err = e.preflight(ctx, ""); err != nil {
-		return nil, err
+	// Restore/start must remain accessible when configuration recovery blocks
+	// a new installation. They never write the configuration or geodata.
+	if action != "rollback" && !(action == "retry" && old != nil && (old.Changed || old.Action == "rollback")) {
+		if err = e.preflight(ctx, ""); err != nil {
+			return nil, err
+		}
 	}
 	var s *XrayUpgrade
 	switch action {
@@ -313,6 +330,9 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 		if result != nil {
 			s.State = "failed"
 			s.Error = errorCode(result)
+			if s.Diagnostic != "" {
+				s.Events = append(s.Events, s.Diagnostic)
+			}
 			s.Events = append(s.Events, time.Now().Format(time.RFC3339)+" "+s.Error)
 			fmt.Fprintf(logFile, "%s failed: %s\n", time.Now().Format(time.RFC3339), s.Error)
 		} else {
@@ -334,11 +354,21 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 		if download == nil {
 			download = downloadXrayBinary
 		}
-		hash, err := download(ctx, s.Version, filepath.Join(dir, "candidate"))
-		if err != nil {
-			return err
+		if s.CandidateHash != "" {
+			hash, err := fileHash(filepath.Join(dir, "candidate"))
+			if err != nil || hash != s.CandidateHash {
+				return errors.New("xray_candidate_changed")
+			}
+		} else {
+			hash, err := download(ctx, s.Version, filepath.Join(dir, "candidate"))
+			if err != nil {
+				return err
+			}
+			s.CandidateHash = hash
+			if err = e.saveXrayUpgrade(s); err != nil {
+				return err
+			}
 		}
-		s.CandidateHash = hash
 	}
 	if err = stage("stop_helper"); err != nil {
 		return err
@@ -359,8 +389,10 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 	}
 	defer release()
 	// Recheck pending mutations after the daemon has released ownership.
-	if err = e.preflight(ctx, ""); err != nil {
-		return err
+	if s.Action != "rollback" && !s.Changed {
+		if err = e.preflight(ctx, ""); err != nil {
+			return err
+		}
 	}
 	i, err := e.resolveUpgradeXray(ctx)
 	if err != nil {
@@ -369,14 +401,41 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 	if i.Binary != s.Binary || i.Config != s.Config || i.AssetDir != s.Assets {
 		return errors.New("xray_installation_changed")
 	}
+	needsReplacement := !s.Changed
+	if s.Action != "rollback" && s.Changed {
+		hash, err := fileHash(s.Binary)
+		if err != nil {
+			return err
+		}
+		if hash != s.CandidateHash {
+			// The journal marks replacement before writing. A crash can leave
+			// the old binary installed; revalidate before completing replacement.
+			if !s.BackupReady || hash != s.BackupHash {
+				return errors.New("xray_binary_changed")
+			}
+			needsReplacement = true
+		}
+	}
 	if s.Action == "rollback" {
 		if err = stage("restore_binary"); err != nil {
 			return err
 		}
-		if err = replaceXrayBinary(filepath.Join(dir, "previous"), s.Binary, s.BackupHash); err != nil {
-			return err
+		hash, hashErr := fileHash(s.Binary)
+		if hashErr != nil || hash != s.BackupHash {
+			if err = replaceXrayBinary(filepath.Join(dir, "previous"), s.Binary, s.BackupHash); err != nil {
+				return err
+			}
 		}
-	} else if !s.Changed {
+	} else if needsReplacement {
+		if s.Changed {
+			if err = e.preflight(ctx, ""); err != nil {
+				return err
+			}
+		}
+		hash, hashErr := fileHash(filepath.Join(dir, "candidate"))
+		if hashErr != nil || hash != s.CandidateHash {
+			return errors.New("xray_candidate_changed")
+		}
 		if err = stage("validate"); err != nil {
 			return err
 		}
@@ -417,16 +476,14 @@ func (e *Engine) RunXrayUpgrade(ctx context.Context, id, actionID string) (resul
 			return err
 		}
 	}
-	if s.Action == "retry" && s.Changed {
-		if err = replaceXrayBinary(filepath.Join(dir, "candidate"), s.Binary, s.CandidateHash); err != nil {
-			return err
-		}
-	}
 	if err = stage("restart_xray"); err != nil {
 		return err
 	}
 	if err = e.unit(ctx, "restart", "xray.service"); err != nil {
 		return errors.New("xray_restart_failed")
+	}
+	if err = stage("verify_xray"); err != nil {
+		return err
 	}
 	if err = e.command(ctx, "/usr/bin/systemctl", "is-active", "--quiet", "xray.service"); err != nil {
 		return errors.New("xray_not_active")

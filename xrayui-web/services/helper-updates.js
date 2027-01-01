@@ -53,7 +53,9 @@ function createHelperUpdateService({ helperClient }) {
     prepareUpdate,
     applyUpdate,
     retryUpdate,
-    rollbackUpdate
+    rollbackUpdate,
+    verifyUpdate: (operationId, actionId) => request('POST', `${UPDATE_PATH}/verify`, { operationId, actionId }),
+    cancelUpdate: (operationId, actionId) => request('POST', `${UPDATE_PATH}/cancel`, { operationId, actionId })
   };
 }
 

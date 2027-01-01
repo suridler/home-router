@@ -135,7 +135,7 @@ func CheckDowngrade(current Manifest, target string) error {
 }
 
 func (e *Engine) Prepare(ctx context.Context, version string, web *bool) (*Operation, error) {
-	return e.prepare(ctx, version, web, "")
+	return e.prepare(ctx, version, web, "", "")
 }
 
 // PrepareLocal is available only to the privileged standalone CLI, never HTTP.
@@ -148,9 +148,9 @@ func (e *Engine) PrepareLocal(ctx context.Context, root string, web *bool) (*Ope
 	if err != nil {
 		return nil, err
 	}
-	return e.prepare(ctx, b.Version, web, absolute)
+	return e.prepare(ctx, b.Version, web, absolute, "")
 }
-func (e *Engine) prepare(ctx context.Context, version string, web *bool, local string) (*Operation, error) {
+func (e *Engine) prepare(ctx context.Context, version string, web *bool, local, retryID string) (*Operation, error) {
 	unlock, err := Lock(filepath.Join(e.Store.Root, "operation.lock"))
 	if err != nil {
 		return nil, err
@@ -166,6 +166,11 @@ func (e *Engine) prepare(ctx context.Context, version string, web *bool, local s
 		return nil, err
 	}
 	reprepare := previous != nil && !previous.SnapshotReady && previous.CandidateDigest == "" && (previous.State == "failed" || previous.State == "interrupted")
+	// An explicit cancel or a newer operation may have won the lock after
+	// beginAttempt read the journal. Never turn that stale retry into a new job.
+	if retryID != "" && (!reprepare || previous.ID != retryID) {
+		return nil, ErrBusy
+	}
 	if previous != nil && !terminal(previous.State) && !reprepare {
 		return nil, ErrBusy
 	}
@@ -423,132 +428,156 @@ func (e *Engine) preflight(ctx context.Context, bundle string) error {
 }
 
 func unitName(attempt string) string { return "xray-core-helper-update-" + attempt + ".service" }
-func (e *Engine) Request(ctx context.Context, id, action, actionID string) (*Operation, error) {
-	if err := requiredID(id); err != nil {
-		return nil, err
+
+// beginAttempt is shared by HTTP and standalone recovery. It serializes every
+// decision, checks the current journal and records the effective recovery action.
+func (e *Engine) beginAttempt(ctx context.Context, id, action, actionID string) (*Operation, bool, error) {
+	if requiredID(id) != nil || requiredID(actionID) != nil {
+		return nil, false, errors.New("invalid operation/action id")
 	}
-	if err := requiredID(actionID); err != nil {
-		return nil, err
+	if action != "apply" && action != "retry" && action != "rollback" && action != "verify" && action != "cancel" {
+		return nil, false, errors.New("invalid update action")
 	}
-	if action != "apply" && action != "retry" && action != "rollback" {
-		return nil, errors.New("invalid update action")
-	}
+	// Preparation takes the same lock, so retry an incomplete download first.
 	if action == "retry" {
-		old, err := e.Store.LoadID(id)
+		old, err := e.Store.Load()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if !old.SnapshotReady && old.CandidateDigest == "" && (old.State == "failed" || old.State == "interrupted") {
-			if _, err = e.Prepare(ctx, old.TargetVersion, &old.Web); err != nil {
-				return nil, err
+		if old == nil || old.ID != id {
+			return nil, false, ErrBusy
+		}
+		recorded := false
+		for _, a := range old.Attempts {
+			recorded = recorded || a.ID == actionID
+		}
+		if !recorded && old.recoverable() && !old.SnapshotReady && old.CandidateDigest == "" {
+			preparer := *e
+			if old.ConfigPath != "" {
+				preparer.ConfigPath = old.ConfigPath
+			}
+			if _, err = preparer.prepare(ctx, old.TargetVersion, &old.Web, "", old.ID); err != nil {
+				return nil, false, err
 			}
 		}
 	}
 	unlock, err := Lock(filepath.Join(e.Store.Root, "operation.lock"))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer unlock()
-	op, err := e.Store.LoadID(id)
+	op, err := e.Store.Load()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	for _, a := range op.Attempts {
-		if a.ID == actionID {
-			if a.Action != action {
-				return nil, errors.New("action_id_conflict")
+	if op == nil || op.ID != id {
+		return nil, false, ErrBusy
+	}
+	for _, attempt := range op.Attempts {
+		if attempt.ID == actionID {
+			if attempt.Action != action && !(action == "retry" && (attempt.Action == "verify" || attempt.Action == "rollback")) {
+				return nil, false, errors.New("action_id_conflict")
 			}
-			return op, nil
+			return op, false, nil
 		}
 	}
-	if action == "apply" && op.State != "prepared" {
-		return nil, ErrBusy
+	if core, err := e.xrayUpgradeState(); err != nil {
+		return nil, false, err
+	} else if action != "cancel" && xrayUpgradeActive(core) {
+		return nil, false, ErrBusy
 	}
-	if action != "apply" && op.State != "failed" && op.State != "interrupted" && !(action == "retry" && op.State == "prepared" && op.Stage == "reprepared") {
-		return nil, ErrBusy
+	if action == "cancel" {
+		if !op.CanCancel() {
+			return nil, false, ErrBusy
+		}
+		op.Attempts = append(op.Attempts, Attempt{ID: actionID, Action: action, StartedAt: time.Now().UTC()})
+		reason := op.Error
+		op.Finish("cancelled")
+		op.Error = reason
+		return op, false, e.Store.Save(op)
+	}
+	if action == "apply" {
+		if op.State != "prepared" {
+			return nil, false, ErrBusy
+		}
+	} else if !op.recoverable() && !(action == "retry" && op.State == "prepared" && op.Stage == "reprepared") {
+		return nil, false, ErrBusy
+	}
+	if action == "verify" && !op.CanVerify() {
+		return nil, false, ErrBusy
+	}
+	if action == "retry" {
+		action = op.RetryAction()
 	}
 	if action == "rollback" && !op.SnapshotReady {
-		return nil, errors.New("snapshot_unavailable")
+		return nil, false, errors.New("snapshot_unavailable")
 	}
-	if action != "rollback" {
-		if err = e.preflight(ctx, filepath.Join(e.Store.Dir(op.ID), "bundle")); err != nil {
-			return nil, err
+	if action == "apply" || action == "retry" {
+		preflight := *e
+		if op.ConfigPath != "" {
+			preflight.ConfigPath = op.ConfigPath
+		}
+		if err = preflight.preflight(ctx, filepath.Join(e.Store.Dir(op.ID), "bundle")); err != nil {
+			return nil, false, err
 		}
 	}
-	if err = e.verifyInstaller(op); err != nil {
-		return nil, err
+	// Verification uses the installed CLI, so a saved old installer cannot
+	// keep a successfully installed release stuck on an obsolete health check.
+	if action != "verify" {
+		if err = e.verifyInstaller(op); err != nil {
+			return nil, false, err
+		}
 	}
-	boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return nil, false, err
+	}
 	op.Attempts = append(op.Attempts, Attempt{ID: actionID, Action: action, State: "launching", Stage: "launching", BootID: strings.TrimSpace(string(boot)), StartedAt: time.Now().UTC()})
 	op.State = "launching"
 	op.Error = ""
 	op.Set("launching")
-	if err = e.Store.Save(op); err != nil {
-		return nil, err
-	}
-	err = e.command(ctx, "/usr/bin/systemd-run", "--unit="+unitName(actionID), "--collect", "--no-block", "--property=Type=exec", "--property=TimeoutStopSec=30", "--property=UMask=0077", filepath.Join(e.Store.Root, "installer"), "install", "--worker", id, "--attempt", actionID)
-	if err != nil {
-		op.Fail("worker_launch_failed")
-		_ = e.Store.Save(op)
-		return op, err
-	}
-	return op, nil
+	return op, true, e.Store.Save(op)
 }
 
-// Direct is the bootstrap/terminal entry point. It does not require a running
-// service or systemd transient unit, and retains the same operation journal.
-func (e *Engine) Direct(ctx context.Context, id, action string) error {
-	saved, err := e.Store.LoadID(id)
+func (e *Engine) Request(ctx context.Context, id, action, actionID string) (*Operation, error) {
+	op, started, err := e.beginAttempt(ctx, id, action, actionID)
+	if err != nil || !started {
+		return op, err
+	}
+	worker := filepath.Join(e.Store.Root, "installer")
+	if op.Attempts[len(op.Attempts)-1].Action == "verify" {
+		worker = e.InstallerSource
+	}
+	config := op.ConfigPath
+	if config == "" {
+		config = e.ConfigPath
+	}
+	err = e.command(ctx, "/usr/bin/systemd-run", "--unit="+unitName(actionID), "--collect", "--no-block", "--property=Type=exec", "--property=TimeoutStopSec=30", "--property=UMask=0077", worker, "-config", config, "install", "--worker", id, "--attempt", actionID)
 	if err != nil {
-		return err
-	}
-	if saved.ConfigPath != "" {
-		e.ConfigPath = saved.ConfigPath
-	}
-	if action == "retry" {
-		old, err := e.Store.LoadID(id)
-		if err != nil {
-			return err
-		}
-		if !old.SnapshotReady && old.CandidateDigest == "" && (old.State == "failed" || old.State == "interrupted") {
-			if _, err = e.Prepare(ctx, old.TargetVersion, &old.Web); err != nil {
-				return err
+		// The worker may already have the journal lock. Only this launcher can
+		// fail its own still-launching attempt; never overwrite a later action.
+		unlock, lockErr := Lock(filepath.Join(e.Store.Root, "operation.lock"))
+		if lockErr == nil {
+			defer unlock()
+			current, loadErr := e.Store.Load()
+			if loadErr == nil && current != nil && current.ID == id && len(current.Attempts) > 0 && current.Attempts[len(current.Attempts)-1].ID == actionID && current.State == "launching" {
+				current.Fail("worker_launch_failed")
+				_ = e.Store.Save(current)
+				op = current
 			}
-			action = "apply"
 		}
 	}
-	unlock, err := Lock(filepath.Join(e.Store.Root, "operation.lock"))
-	if err != nil {
+	return op, err
+}
+
+// Direct shares the transition rules with the API and runs the same worker
+// synchronously when the daemon/socket is unavailable.
+func (e *Engine) Direct(ctx context.Context, id, action string) error {
+	op, started, err := e.beginAttempt(ctx, id, action, ID())
+	if err != nil || !started {
 		return err
 	}
-	op, err := e.Store.LoadID(id)
-	if err != nil {
-		unlock()
-		return err
-	}
-	if (action == "apply" && op.State != "prepared") || (action != "apply" && op.State != "failed" && op.State != "interrupted") || (action != "apply" && action != "retry" && action != "rollback") {
-		unlock()
-		return ErrBusy
-	}
-	if action == "rollback" && !op.SnapshotReady {
-		unlock()
-		return errors.New("snapshot_unavailable")
-	}
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		unlock()
-		return err
-	}
-	idAttempt := ID()
-	op.Attempts = append(op.Attempts, Attempt{ID: idAttempt, Action: action, State: "launching", Stage: "launching", BootID: strings.TrimSpace(string(boot)), StartedAt: time.Now().UTC()})
-	op.State = "launching"
-	op.Set("launching")
-	err = e.Store.Save(op)
-	unlock()
-	if err != nil {
-		return err
-	}
-	return e.Run(ctx, id, idAttempt)
+	return e.Run(ctx, id, op.Attempts[len(op.Attempts)-1].ID)
 }
 func (e *Engine) verifyInstaller(op *Operation) error {
 	f, err := os.OpenFile(filepath.Join(e.Store.Root, "installer"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
@@ -675,17 +704,38 @@ func (e *Engine) Run(ctx context.Context, id, attemptID string) (result error) {
 	if a.ID != attemptID || a.State != "launching" {
 		return errors.New("stale_attempt")
 	}
+	current, err := e.Store.Load()
+	if err != nil {
+		return err
+	}
+	if current == nil || current.ID != id {
+		return errors.New("stale_attempt")
+	}
 	a.InvocationID = os.Getenv("INVOCATION_ID")
+	if a.Action == "verify" {
+		return e.runVerification(ctx, op)
+	}
 	op.State = "applying"
 	a.State = "applying"
 	op.Set("stop_services")
 	if err = e.Store.Save(op); err != nil {
 		return err
 	}
+	helperStopped, webStopped := false, false
 	defer func() {
 		if result != nil {
 			op.Fail(errorCode(result))
 			_ = e.Store.Save(op)
+			// Runtime ownership has been released by the later defer. Restore
+			// access to status and recovery even when installation failed early.
+			recoveryCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if helperStopped {
+				_ = e.unit(recoveryCtx, "start", "xray-core-helper.service")
+			}
+			if webStopped {
+				_ = e.unit(recoveryCtx, "start", "xrayui-web.service")
+			}
 		}
 	}()
 	if err = e.CheckSpace(op, a.Action == "rollback"); err != nil {
@@ -694,10 +744,12 @@ func (e *Engine) Run(ctx context.Context, id, attemptID string) (result error) {
 	if err = e.unit(ctx, "stop", "xray-core-helper.service"); err != nil && !op.Fresh {
 		return err
 	}
+	helperStopped = true
 	if op.Web && !op.Fresh {
 		if err = e.unit(ctx, "stop", "xrayui-web.service"); err != nil {
 			return err
 		}
+		webStopped = true
 	}
 	releaseRuntime, err := Lock(filepath.Join(e.Store.Root, "runtime.lock"))
 	if err != nil {
@@ -911,7 +963,7 @@ func (e *Engine) verifyServices(ctx context.Context, op *Operation, checkWeb boo
 	}
 	client := unixhttp.NewClient(cfg.Server.Socket, 2*time.Second)
 	expected := op.TargetVersion + "+" + op.Commit[:12]
-	if op.Attempts[len(op.Attempts)-1].Action == "rollback" {
+	if op.rollingBack() {
 		m, err := e.manifest()
 		if err != nil {
 			return err
@@ -959,7 +1011,7 @@ func (e *Engine) verificationConfig(op *Operation) (bootstrap.Config, error) {
 	// A restored pre-template release has its defaults in its binary and a full
 	// user config. Use the saved installation template only to read that config
 	// for health checks; never install it into the restored release.
-	if len(op.Attempts) > 0 && op.Attempts[len(op.Attempts)-1].Action == "rollback" {
+	if op.rollingBack() {
 		if _, err := os.Stat(template); os.IsNotExist(err) {
 			template = filepath.Join(e.Store.Dir(op.ID), "settings", "defaults.toml")
 		}

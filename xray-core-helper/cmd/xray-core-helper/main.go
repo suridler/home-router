@@ -729,7 +729,7 @@ func writeUsage(writer io.Writer) {
 	fmt.Fprintln(writer, "usage: xray-core-helper [-config PATH] health")
 	fmt.Fprintln(writer, "       xray-core-helper version | install [--version TAG | --bundle ROOT | --recover] [--with-web|--without-web]")
 	fmt.Fprintln(writer, "       xray-core-helper update check|status|prepare [TAG]")
-	fmt.Fprintln(writer, "       xray-core-helper update apply|retry|rollback OPERATION_ID ACTION_ID")
+	fmt.Fprintln(writer, "       xray-core-helper update apply|retry|verify|rollback|cancel OPERATION_ID ACTION_ID")
 	fmt.Fprintln(writer, "       xray-core-helper [-config PATH] setup [--interface NAME] [--non-interactive]")
 	fmt.Fprintln(writer, "       xray-core-helper [-config PATH] validate")
 	fmt.Fprintln(writer, "       xray-core-helper [-config PATH] diagnostics")

@@ -21,7 +21,7 @@ import (
 
 func runUpdate(args []string, config string, out, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "update check|status|prepare [VERSION]|apply|retry|rollback OPERATION_ID ACTION_ID")
+		fmt.Fprintln(stderr, "update check|status|prepare [VERSION]|apply|retry|verify|rollback|cancel OPERATION_ID ACTION_ID")
 		return 2
 	}
 	cfg, err := bootstrap.Load(config)
@@ -51,7 +51,7 @@ func runUpdate(args []string, config string, out, stderr io.Writer) int {
 			v = args[1]
 		}
 		input = selfupdate.Request{Version: v}
-	case "apply", "retry", "rollback":
+	case "apply", "retry", "verify", "rollback", "cancel":
 		if len(args) != 3 {
 			return 2
 		}
@@ -138,29 +138,37 @@ func runInstall(args []string, config string, in io.Reader, out, stderr io.Write
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if op != nil && op.State != "succeeded" && op.State != "rolled_back" {
+	if op != nil && op.State != "succeeded" && op.State != "rolled_back" && op.State != "cancelled" {
 		if op.State == "launching" || op.State == "applying" || op.State == "verifying" || op.State == "preparing" {
 			fmt.Fprintln(stderr, "Операция ещё выполняется или её состояние не подтверждено; проверьте update status.")
 			return 1
 		}
 		fmt.Fprintf(out, "Незавершённая установка %s: %s (%s), этап %s.\n", op.TargetVersion, op.State, op.ID, op.Stage)
-		options := []string{"Повторить установку выбранной версии", "Отложить"}
-		rollbackChoice := 0
-		if op.SnapshotReady {
-			options = []string{"Повторить установку выбранной версии", "Откатить предыдущий комплект и данные", "Отложить"}
-			rollbackChoice = 2
+		label, action := "Повторить установку выбранной версии", "retry"
+		if op.CanVerify() {
+			label = "Повторить проверку установленной версии"
 		}
+		if op.RetryAction() == "rollback" {
+			label = "Повторить откат предыдущего комплекта"
+		}
+		if op.State == "prepared" {
+			label, action = "Установить подготовленный комплект", "apply"
+		}
+		options, actions := []string{label}, []string{action}
+		if op.SnapshotReady {
+			options = append(options, "Откатить предыдущий комплект и данные")
+			actions = append(actions, "rollback")
+		}
+		if op.CanCancel() {
+			options = append(options, "Отменить попытку без изменения файлов")
+			actions = append(actions, "cancel")
+		}
+		options = append(options, "Отложить")
 		choice, ok := choose(bufio.NewScanner(in), out, "Выберите действие восстановления:", options, len(options))
 		if !ok || choice == len(options) {
 			return 0
 		}
-		action := "retry"
-		if choice == rollbackChoice {
-			action = "rollback"
-		}
-		if op.State == "prepared" {
-			action = "apply"
-		}
+		action = actions[choice-1]
 		if err = e.Direct(ctx, op.ID, action); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

@@ -58,6 +58,8 @@ test('typed update client uses only fixed helper lifecycle endpoints', async () 
   await service.applyUpdate(OP, ACTION);
   await service.retryUpdate(OP, ACTION);
   await service.rollbackUpdate(OP, ACTION);
+  await service.verifyUpdate(OP, ACTION);
+  await service.cancelUpdate(OP, ACTION);
 
   assert.deepEqual(calls.map(call => [call.method, call.path]), [
     ['GET', '/v1/update'],
@@ -65,7 +67,9 @@ test('typed update client uses only fixed helper lifecycle endpoints', async () 
     ['POST', '/v1/update/prepare'],
     ['POST', '/v1/update/apply'],
     ['POST', '/v1/update/retry'],
-    ['POST', '/v1/update/rollback']
+    ['POST', '/v1/update/rollback'],
+    ['POST', '/v1/update/verify'],
+    ['POST', '/v1/update/cancel']
   ]);
   assert.deepEqual(calls[1].options.body, {});
   assert.deepEqual(calls[2].options.body, { version: 'helper-v0.2.0' });
@@ -119,7 +123,7 @@ test('web update routes forward the matching status and lifecycle payloads', asy
   assert.equal((await prepare.json()).operation.targetVersion, 'helper-v0.2.0');
   assert.deepEqual(calls.find(call => call.path === '/v1/update/prepare').body, { version: 'helper-v0.2.0' });
 
-  for (const action of ['apply', 'retry', 'rollback']) {
+  for (const action of ['apply', 'retry', 'rollback', 'verify', 'cancel']) {
     const response = await fetch(`${web.baseURL}/api/helper-update/${action}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ operationId: OP, actionId: ACTION })
@@ -127,10 +131,10 @@ test('web update routes forward the matching status and lifecycle payloads', asy
     assert.equal(response.status, 200);
     assert.equal((await response.json()).operation.state, 'launching');
   }
-  for (const action of ['apply', 'retry', 'rollback']) {
+  for (const action of ['apply', 'retry', 'rollback', 'verify', 'cancel']) {
     assert.deepEqual(calls.find(call => call.path === `/v1/update/${action}`).body, { operationId: OP, actionId: ACTION });
   }
-  assert.equal(calls.some(call => !['/v1/update', '/v1/update/check', '/v1/update/prepare', '/v1/update/apply', '/v1/update/retry', '/v1/update/rollback'].includes(call.path)), false);
+  assert.equal(calls.some(call => !['/v1/update', '/v1/update/check', '/v1/update/prepare', '/v1/update/apply', '/v1/update/retry', '/v1/update/rollback', '/v1/update/verify', '/v1/update/cancel'].includes(call.path)), false);
 });
 
 test('all update POST routes are denied with 403 when control is disabled, including check', async t => {
@@ -148,7 +152,7 @@ test('all update POST routes are denied with 403 when control is disabled, inclu
   const web = await startWeb(createApp(backend, { authentication: false }));
   t.after(() => web.close());
 
-  const responses = await Promise.all(['check', 'prepare', 'apply', 'retry', 'rollback'].map(action => fetch(`${web.baseURL}/api/helper-update/${action}`, {
+  const responses = await Promise.all(['check', 'prepare', 'apply', 'retry', 'rollback', 'verify', 'cancel'].map(action => fetch(`${web.baseURL}/api/helper-update/${action}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   })));
   for (const response of responses) {
@@ -181,7 +185,9 @@ test('update routes reject unknown fields, invalid IDs and non-exact versions be
     ['prepare', {}],
     ['apply', { operationId: OP.toUpperCase(), actionId: ACTION }],
     ['retry', { operationId: OP, actionId: 'short' }],
-    ['rollback', { operationId: OP, actionId: ACTION, extra: true }]
+    ['rollback', { operationId: OP, actionId: ACTION, extra: true }],
+    ['verify', { operationId: OP, actionId: ACTION, extra: true }],
+    ['cancel', { operationId: OP, actionId: 'short' }]
   ];
   for (const [action, body] of cases) {
     const response = await fetch(`${web.baseURL}/api/helper-update/${action}`, {

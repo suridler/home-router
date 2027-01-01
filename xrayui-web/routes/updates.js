@@ -85,6 +85,9 @@ function registerUpdateRoutes(app, backend) {
     backend.rollbackUpdate(operationId, actionId)
   )));
 
+  router.post('/api/helper-update/verify', mutation((operationId, actionId) => backend.verifyUpdate(operationId, actionId)));
+  router.post('/api/helper-update/cancel', mutation((operationId, actionId) => backend.cancelUpdate(operationId, actionId)));
+
   router.get('/api/xray-upgrade', asyncHandler(async (_req,res) => {
     res.json({ ...await backend.getCoreUpdateStatus(), controlEnabled: enabled() });
   }));
